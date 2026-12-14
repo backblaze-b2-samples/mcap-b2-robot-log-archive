@@ -200,3 +200,28 @@ def test_failed_multipart_upload_is_aborted_and_the_next_run_works(recordings):
 def test_part_size_below_the_b2_minimum_is_refused(store, recordings):
     with pytest.raises(ConfigError):
         store.upload_file(store.root + "x", recordings["big"], part_size=MIN_PART - 1)
+
+
+def test_rearchiving_a_session_makes_its_old_topic_file_inert(store, recordings, tmp_path):
+    """A topic file cut from an older recording must never answer for the newer one."""
+    from mcap_b2_archive import synth
+    ops.archive(store, recordings["small"], "robot-d", "stale", PART)
+    ops.rechunk(store, "robot-d", "stale", "/imu", PART)
+    start, end = BASE_NS + 7200 * S, BASE_NS + 7201 * S
+    assert ops.extract(store, "robot-d", "stale", "/imu", start, end)["source"] == "topic-file"
+    other = synth.write_recording(tmp_path / "other.mcap", 3, seed=99, start_s=7200, quiet=True)
+    ops.archive(store, tmp_path / "other.mcap", "robot-d", "stale", PART)
+    rep = ops.extract(store, "robot-d", "stale", "/imu", start, end)
+    assert rep["source"] == "recording"
+    expected = local_window(tmp_path / "other.mcap", "/imu", start, end)
+    assert rep["messages"] == len(expected) > 0
+    assert rep["digest"] == recording.digest(
+        recording.iter_window(recording.open_reader((tmp_path / "other.mcap").open("rb")), "/imu", start, end))
+    ops.rechunk(store, "robot-d", "stale", "/imu", PART)  # cutting a fresh topic file works again
+    assert ops.extract(store, "robot-d", "stale", "/imu", start, end)["source"] == "topic-file"
+
+
+def test_query_rejects_an_inverted_window(store, capsys):
+    from mcap_b2_archive import cli
+    with pytest.raises(ConfigError):
+        cli.cmd_query(type("A", (), {"topic": "/imu", "start": "10", "end": "5"}), store)

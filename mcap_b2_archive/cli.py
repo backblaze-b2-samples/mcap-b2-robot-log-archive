@@ -85,7 +85,10 @@ def cmd_archive_dir(a, store):
 
 
 def cmd_query(a, store):
-    rows = index.query(index.load_index(store), a.topic, parse_time(a.start), parse_time(a.end))
+    start_ns, end_ns = parse_time(a.start), parse_time(a.end)
+    if end_ns <= start_ns:
+        raise ConfigError("the end of the window must be after its start")
+    rows = index.query(index.load_index(store), a.topic, start_ns, end_ns)
     if not rows:
         print(f"no archived session has {a.topic} in that window")
         return

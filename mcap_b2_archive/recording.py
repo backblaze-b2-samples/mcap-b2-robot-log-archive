@@ -22,7 +22,7 @@ def open_reader(stream: IO[bytes]) -> SeekingReader:
     try:
         return SeekingReader(stream, validate_crcs=True, record_size_limit=RECORD_SIZE_LIMIT)
     except _READ_ERRORS as exc:
-        raise RecordingError(f"not a readable MCAP file: {type(exc).__name__}") from None
+        raise RecordingError("not a readable MCAP file (the MCAP header is missing or the file is truncated)") from None
 
 
 def read_summary(reader: SeekingReader):
@@ -30,7 +30,7 @@ def read_summary(reader: SeekingReader):
     try:
         summary = reader.get_summary()
     except _READ_ERRORS as exc:
-        raise RecordingError(f"cannot read the MCAP summary: {type(exc).__name__}") from None
+        raise RecordingError("cannot read the MCAP summary (the file is truncated or corrupt)") from None
     if summary is None or summary.statistics is None or not summary.chunk_indexes:
         raise RecordingError(
             "the recording has no summary or chunk index, so topics cannot be read selectively; "

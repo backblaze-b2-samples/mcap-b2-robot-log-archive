@@ -112,9 +112,11 @@ class Store:
         return f"{self.root}logs/index/"
 
     # --- operations -------------------------------------------------------------------------
-    def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> None:
+    def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream",
+                  metadata: Optional[dict] = None) -> None:
+        extra = {"Metadata": metadata} if metadata else {}
         try:
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type, **extra)
         except (ClientError, BotoCoreError) as exc:
             raise _wrap(exc, "an upload") from None
         self.written.add(key)
@@ -148,24 +150,29 @@ class Store:
             raise _wrap(exc, "a listing") from None
         return keys
 
-    def upload_file(self, key: str, path: Path, part_size: int = DEFAULT_PART, label: str = "upload") -> dict:
-        """put_object for small files, multipart upload for anything larger than one part."""
+    def upload_file(self, key: str, path: Path, part_size: int = DEFAULT_PART, label: str = "upload",
+                    metadata: Optional[dict] = None) -> dict:
+        """put_object for small files, multipart upload for anything larger than one part.
+
+        Every object records its SHA-256 as metadata `sha256`, plus any extra `metadata` given."""
+        metadata = {**(metadata or {}), "sha256": ""}
         size = path.stat().st_size
         sha = hashlib.sha256()
         with path.open("rb") as fh:
             for block in iter(lambda: fh.read(1 << 20), b""):
                 sha.update(block)
         digest = sha.hexdigest()
+        metadata["sha256"] = digest
         progress = Progress(label, size)
         if size <= part_size:
-            self.put_bytes(key, path.read_bytes())
+            self.put_bytes(key, path.read_bytes(), metadata=metadata)
             progress.update(size, "single put", force=True)
             return {"key": key, "bytes": size, "sha256": digest, "parts": 1}
         if part_size < MIN_PART:
             raise ConfigError("part size must be at least 5 MiB")
         try:
             upload_id = self.client.create_multipart_upload(
-                Bucket=self.bucket, Key=key, ContentType="application/octet-stream", Metadata={"sha256": digest}
+                Bucket=self.bucket, Key=key, ContentType="application/octet-stream", Metadata=metadata
             )["UploadId"]
         except (ClientError, BotoCoreError) as exc:
             raise _wrap(exc, "starting a multipart upload") from None
@@ -203,11 +210,14 @@ class Store:
         self.written.add(key)
         return {"key": key, "bytes": size, "sha256": digest, "parts": len(parts)}
 
-    def stored_sha256(self, key: str) -> Optional[str]:
+    def stored_meta(self, key: str) -> dict:
         try:
-            return self.client.head_object(Bucket=self.bucket, Key=key).get("Metadata", {}).get("sha256")
+            return self.client.head_object(Bucket=self.bucket, Key=key).get("Metadata", {})
         except (ClientError, BotoCoreError) as exc:
             raise _wrap(exc, "a metadata check") from None
+
+    def stored_sha256(self, key: str) -> Optional[str]:
+        return self.stored_meta(key).get("sha256")
 
     def download_sha256(self, key: str) -> tuple[str, int]:
         """Stream the whole object and hash it (used only to verify an upload byte for byte)."""

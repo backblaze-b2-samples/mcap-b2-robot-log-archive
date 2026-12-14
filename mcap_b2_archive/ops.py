@@ -24,7 +24,7 @@ def archive(store: Store, path: Path, robot: str, session: str, part_size: int =
     seconds = time.monotonic() - t0
     if store.size_of(key) != up["bytes"]:
         raise RecordingError("the uploaded object's size differs from the local file")
-    if store.stored_sha256(key) != up["sha256"] and up["parts"] > 1:
+    if store.stored_sha256(key) != up["sha256"]:
         raise RecordingError("the uploaded object's stored SHA-256 differs from the local file")
     verified = None
     if verify:
@@ -47,7 +47,9 @@ def _source(store: Store, robot: str, session: str, topic: str, use_topic_file: 
     main_key = store.recording_key(robot, session)
     if use_topic_file:
         tkey = store.topic_key(robot, session, topic)
-        if store.size_of(tkey) is not None:
+        # A topic file is only trusted while it was cut from the recording now in B2: it records
+        # that recording's SHA-256, so re-archiving a session makes an old topic file inert.
+        if store.size_of(tkey) is not None and store.stored_meta(tkey).get("source-sha256") == store.stored_sha256(main_key):
             ranged = store.ranged(tkey)
             try:
                 recording.channel_ids(recording.read_summary(recording.open_reader(ranged)), topic)
@@ -88,6 +90,9 @@ def rechunk(store: Store, robot: str, session: str, topic: str, part_size: int =
     key = store.recording_key(robot, session)
     if store.size_of(key) is None:
         raise NotFoundError(f"no recording archived for {robot}/{session}")
+    source_sha = store.stored_sha256(key)
+    if not source_sha:
+        raise RecordingError("the archived recording has no stored SHA-256; archive it again before re-chunking")
     ranged = store.ranged(key)
     reader = recording.open_reader(ranged)
     summary = recording.read_summary(reader)
@@ -99,7 +104,7 @@ def rechunk(store: Store, robot: str, session: str, topic: str, part_size: int =
             local, recording.iter_window(reader, topic, stats["start_ns"], stats["end_ns"] + 1), HOT_CHUNK_SIZE
         )
         tkey = store.topic_key(robot, session, topic)
-        up = store.upload_file(tkey, local, part_size, label=f"rechunk {topic}")
+        up = store.upload_file(tkey, local, part_size, label=f"rechunk {topic}", metadata={"source-sha256": source_sha})
     return {
         "robot": robot, "session": session, "topic": topic, "key": tkey, "messages": count,
         "topic_file_bytes": up["bytes"], "source_bytes_fetched": ranged.bytes_fetched,

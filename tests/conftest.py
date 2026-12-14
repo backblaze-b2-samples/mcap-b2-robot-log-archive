@@ -32,8 +32,9 @@ class FakeS3:
         self.aborted = 0
         self.fail_part: int | None = None
 
-    def put_object(self, Bucket, Key, Body, **kw):
+    def put_object(self, Bucket, Key, Body, Metadata=None, **kw):
         self.objects[Key] = bytes(Body)
+        self.meta[Key] = Metadata or {}
         return {}
 
     def head_object(self, Bucket, Key):

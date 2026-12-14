@@ -15,6 +15,7 @@ git clone https://github.com/backblaze-b2-samples/mcap-b2-robot-log-archive.git
 cd mcap-b2-robot-log-archive
 make setup            # use `make setup PYTHON=python3.13` if python3 is older than 3.10 or newer than 3.13
 cp .env.example .env  # then fill in your B2 values
+make test             # offline tests always; tests against your bucket when .env is filled in
 make demo
 ```
 
@@ -74,7 +75,9 @@ demo OK
 ## Use it on your own recordings
 
 Every command takes `--root` before the command name to put a prefix in front of `logs/` (empty by
-default, so recordings land in `logs/<robot>/<session>/`).
+default, so recordings land in `logs/<robot>/<session>/`). Add `--manifest FILE` to `archive`,
+`archive-dir`, `rechunk` or `demo` to record every key written, so `cleanup --manifest FILE` can remove
+exactly those objects later.
 
 ```bash
 # archive one finished recording (multipart upload above 8 MiB) and index it
@@ -148,6 +151,9 @@ objects later with `make cleanup MANIFEST=demo.json`.
   Visualization tools that accept a URL can use the `share` link.
 - One `extract` holds its window's messages in memory; keep windows to seconds or a few minutes.
 - The synthetic recordings carry opaque camera and lidar bytes, not real images or point clouds.
+- Re-archiving a session replaces its recording and index. A topic file cut from the old recording
+  stays in B2 but is ignored (it records the SHA-256 of the recording it came from), so reads fall back
+  to the new recording until you `rechunk` again.
 - Index files are rewritten for a session each time you archive it; there is no catalog service and no
   locking, so archive a given session from one place at a time.
 - Numbers printed by the demo describe that run only. Real robots, longer recordings and other regions
