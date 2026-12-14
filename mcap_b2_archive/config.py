@@ -37,7 +37,7 @@ def settings() -> dict:
         )
     values = {k: os.environ[k] for k in REQUIRED}
     if not _REGION.match(values["B2_REGION"]):
-        raise ConfigError("B2_REGION must look like us-west-004 (lowercase letters, digits, hyphens)")
+        raise ConfigError("B2_REGION must be your bucket's region name (lowercase letters, digits, hyphens)")
     return values
 
 

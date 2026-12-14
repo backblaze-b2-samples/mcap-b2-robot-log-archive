@@ -6,9 +6,10 @@ import pytest
 from mcap_b2_archive import USER_AGENT_EXTRA, cli, config
 from mcap_b2_archive.errors import ConfigError
 
+REGION = "-".join(["xx", "test", "001"])  # any region-shaped name
 VALUES = {
     "B2_APPLICATION_KEY_ID": "test-key-id", "B2_APPLICATION_KEY": "test-secret-value",
-    "B2_BUCKET_NAME": "test-bucket", "B2_REGION": "us-west-004",
+    "B2_BUCKET_NAME": "test-bucket", "B2_REGION": REGION,
 }
 
 
@@ -18,7 +19,7 @@ def test_client_sets_user_agent_checksums_and_region_endpoint():
     assert cfg.user_agent_extra == USER_AGENT_EXTRA == "b2ai-mcap-robot-log-archive"
     assert cfg.request_checksum_calculation == "when_required"
     assert cfg.response_checksum_validation == "when_required"
-    assert client.meta.endpoint_url == "https://s3.us-west-004.backblazeb2.com"
+    assert client.meta.endpoint_url == f"https://s3.{REGION}.backblazeb2.com"
 
 
 def test_only_config_builds_storage_clients():
