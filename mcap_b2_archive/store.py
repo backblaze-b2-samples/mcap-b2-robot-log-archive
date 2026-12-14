@@ -1,0 +1,316 @@
+"""B2 access through boto3: key layout, multipart upload, ranged reads, presigned links, cleanup."""
+
+import hashlib
+import io
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+from botocore.exceptions import BotoCoreError, ClientError
+
+from .errors import ConfigError, NotFoundError, StorageError
+
+MIN_PART = 5 * 1024 * 1024  # B2 minimum size of every part except the last
+DEFAULT_PART = 8 * 1024 * 1024
+_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+MAX_PRESIGN_SECONDS = 7 * 24 * 3600
+
+
+def check_name(kind: str, value: str) -> str:
+    """Robot and session names become key segments: no slashes, no traversal, bounded length."""
+    if not _NAME.match(value) or ".." in value:
+        raise ConfigError(f"invalid {kind} name {value!r}: use letters, digits, '.', '_' and '-' (max 64)")
+    if kind == "robot" and value == "index":
+        raise ConfigError("the robot name 'index' is reserved for the Parquet index")
+    return value
+
+
+def topic_file_name(topic: str) -> str:
+    """Stable, collision-free file name for a topic's re-chunked recording."""
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", topic.strip("/")) or "topic"
+    return f"{safe[:80]}-{hashlib.sha1(topic.encode()).hexdigest()[:8]}.mcap"
+
+
+class Progress:
+    """Prints a status line to stderr at most once per interval, so long steps never look hung."""
+
+    def __init__(self, label: str, total: int, unit: str = "MiB", interval: float = 1.0, stream=None):
+        self.label, self.total, self.interval = label, total, interval
+        self.stream = stream or sys.stderr
+        self._last = 0.0
+        self._div = 1024 * 1024 if unit == "MiB" else 1
+        self.unit = unit
+
+    def update(self, done: int, note: str = "", force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - self._last < self.interval:
+            return
+        self._last = now
+        pct = 100 * done / self.total if self.total else 100
+        fmt = ".1f"
+        print(
+            f"[{self.label}] {pct:5.1f}%  {done / self._div:{fmt}}/{self.total / self._div:{fmt}} {self.unit}"
+            + (f"  {note}" if note else ""),
+            file=self.stream,
+            flush=True,
+        )
+
+
+class _ProgressBody(io.BytesIO):
+    """Part body that reports how many bytes have been sent while botocore reads it."""
+
+    def __init__(self, data: bytes, report: Callable[[int], None]):
+        super().__init__(data)
+        self._report = report
+
+    def read(self, size=-1):
+        chunk = super().read(size)
+        self._report(self.tell())
+        return chunk
+
+
+def _wrap(exc: Exception, what: str) -> StorageError:
+    if isinstance(exc, ClientError):
+        code = exc.response.get("Error", {}).get("Code", "Unknown")
+        status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", "?")
+        hint = {
+            "AccessDenied": "the application key lacks permission for this bucket or operation",
+            "InvalidAccessKeyId": "the application key id is not valid",
+            "SignatureDoesNotMatch": "the application key does not match its id",
+            "NoSuchBucket": "the bucket does not exist or the key cannot see it",
+        }.get(code, "see the B2 error code")
+        return StorageError(f"B2 refused {what}: {code} (HTTP {status}); {hint}")
+    return StorageError(f"could not reach B2 while {what}: {type(exc).__name__}")
+
+
+class Store:
+    """One bucket and a key root. All keys this object touches start with `root`."""
+
+    def __init__(self, client, bucket: str, root: str = ""):
+        if root and not root.endswith("/"):
+            root += "/"
+        self.client, self.bucket, self.root = client, bucket, root
+        self.written: set[str] = set()
+
+    # --- key layout -------------------------------------------------------------------------
+    def session_prefix(self, robot: str, session: str) -> str:
+        return f"{self.root}logs/{check_name('robot', robot)}/{check_name('session', session)}/"
+
+    def recording_key(self, robot: str, session: str) -> str:
+        return self.session_prefix(robot, session) + "recording.mcap"
+
+    def topic_key(self, robot: str, session: str, topic: str) -> str:
+        return self.session_prefix(robot, session) + "topics/" + topic_file_name(topic)
+
+    def index_key(self, robot: str, session: str) -> str:
+        return f"{self.root}logs/index/{check_name('robot', robot)}/{check_name('session', session)}.parquet"
+
+    @property
+    def index_prefix(self) -> str:
+        return f"{self.root}logs/index/"
+
+    # --- operations -------------------------------------------------------------------------
+    def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> None:
+        try:
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
+        except (ClientError, BotoCoreError) as exc:
+            raise _wrap(exc, "an upload") from None
+        self.written.add(key)
+
+    def size_of(self, key: str) -> Optional[int]:
+        try:
+            return self.client.head_object(Bucket=self.bucket, Key=key)["ContentLength"]
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise _wrap(exc, "a size check") from None
+        except BotoCoreError as exc:
+            raise _wrap(exc, "a size check") from None
+
+    def get_bytes(self, key: str) -> bytes:
+        try:
+            return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+                raise NotFoundError("object not found in the archive") from None
+            raise _wrap(exc, "a download") from None
+        except BotoCoreError as exc:
+            raise _wrap(exc, "a download") from None
+
+    def list_keys(self, prefix: str) -> list[str]:
+        keys: list[str] = []
+        try:
+            for page in self.client.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix):
+                keys += [o["Key"] for o in page.get("Contents", [])]
+        except (ClientError, BotoCoreError) as exc:
+            raise _wrap(exc, "a listing") from None
+        return keys
+
+    def upload_file(self, key: str, path: Path, part_size: int = DEFAULT_PART, label: str = "upload") -> dict:
+        """put_object for small files, multipart upload for anything larger than one part."""
+        size = path.stat().st_size
+        sha = hashlib.sha256()
+        with path.open("rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                sha.update(block)
+        digest = sha.hexdigest()
+        progress = Progress(label, size)
+        if size <= part_size:
+            self.put_bytes(key, path.read_bytes())
+            progress.update(size, "single put", force=True)
+            return {"key": key, "bytes": size, "sha256": digest, "parts": 1}
+        if part_size < MIN_PART:
+            raise ConfigError("part size must be at least 5 MiB")
+        try:
+            upload_id = self.client.create_multipart_upload(
+                Bucket=self.bucket, Key=key, ContentType="application/octet-stream", Metadata={"sha256": digest}
+            )["UploadId"]
+        except (ClientError, BotoCoreError) as exc:
+            raise _wrap(exc, "starting a multipart upload") from None
+        parts, done = [], 0
+        try:
+            with path.open("rb") as fh:
+                number = 0
+                while True:
+                    data = fh.read(part_size)
+                    if not data:
+                        break
+                    number += 1
+                    base = done
+                    body = _ProgressBody(
+                        data, lambda sent, base=base, n=number: progress.update(base + sent, f"part {n}")
+                    )
+                    resp = self.client.upload_part(
+                        Bucket=self.bucket, Key=key, UploadId=upload_id, PartNumber=number, Body=body,
+                        ContentLength=len(data),
+                    )
+                    parts.append({"ETag": resp["ETag"], "PartNumber": number})
+                    done += len(data)
+                    progress.update(done, f"part {number} done", force=True)
+            self.client.complete_multipart_upload(
+                Bucket=self.bucket, Key=key, UploadId=upload_id, MultipartUpload={"Parts": parts}
+            )
+        except BaseException as exc:  # includes Ctrl-C: never leave an unfinished upload behind
+            try:
+                self.client.abort_multipart_upload(Bucket=self.bucket, Key=key, UploadId=upload_id)
+            except Exception:
+                pass
+            if isinstance(exc, (ClientError, BotoCoreError)):
+                raise _wrap(exc, "a multipart upload") from None
+            raise
+        self.written.add(key)
+        return {"key": key, "bytes": size, "sha256": digest, "parts": len(parts)}
+
+    def stored_sha256(self, key: str) -> Optional[str]:
+        try:
+            return self.client.head_object(Bucket=self.bucket, Key=key).get("Metadata", {}).get("sha256")
+        except (ClientError, BotoCoreError) as exc:
+            raise _wrap(exc, "a metadata check") from None
+
+    def download_sha256(self, key: str) -> tuple[str, int]:
+        """Stream the whole object and hash it (used only to verify an upload byte for byte)."""
+        try:
+            body = self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
+            sha, total = hashlib.sha256(), 0
+            for block in iter(lambda: body.read(1 << 20), b""):
+                sha.update(block)
+                total += len(block)
+        except (ClientError, BotoCoreError) as exc:
+            raise _wrap(exc, "a verification download") from None
+        return sha.hexdigest(), total
+
+    def presign(self, key: str, expires: int) -> str:
+        if not 1 <= expires <= MAX_PRESIGN_SECONDS:
+            raise ConfigError("link lifetime must be between 1 second and 7 days")
+        return self.client.generate_presigned_url(
+            "get_object", Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=expires
+        )
+
+    def ranged(self, key: str, readahead: int = 64 * 1024) -> "RangedObject":
+        size = self.size_of(key)
+        if size is None:
+            raise NotFoundError("recording not found in the archive")
+        return RangedObject(self, key, size, readahead)
+
+    def delete_written(self) -> int:
+        """Delete every version and marker of exactly the keys this Store wrote (and nothing else)."""
+        removed = 0
+        for key in sorted(self.written):
+            try:
+                resp = self.client.list_object_versions(Bucket=self.bucket, Prefix=key)
+                items = resp.get("Versions", []) + resp.get("DeleteMarkers", [])
+                for item in items:
+                    if item["Key"] == key:
+                        self.client.delete_object(Bucket=self.bucket, Key=key, VersionId=item["VersionId"])
+                        removed += 1
+            except (ClientError, BotoCoreError) as exc:
+                raise _wrap(exc, "cleanup") from None
+        self.written.clear()
+        return removed
+
+
+class RangedObject:
+    """Seekable file object over one B2 object: every read is a ranged get_object request.
+
+    `bytes_fetched` and `requests` count what actually crossed the network, so a caller can
+    report the transfer honestly. Small reads fetch `readahead` bytes; large reads fetch exactly
+    what was asked.
+    """
+
+    def __init__(self, store: Store, key: str, size: int, readahead: int):
+        self.store, self.key, self.size, self.readahead = store, key, size, readahead
+        self.pos = 0
+        self._buf, self._buf_start = b"", 0
+        self.bytes_fetched = 0
+        self.requests = 0
+        self.seconds = 0.0
+
+    # Deliberately not an io.RawIOBase: mcap would wrap that in a BufferedReader, which would
+    # fetch in its own block sizes and close this object when garbage collected.
+    def tell(self):
+        return self.pos
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        base = {io.SEEK_SET: 0, io.SEEK_CUR: self.pos, io.SEEK_END: self.size}[whence]
+        self.pos = max(0, base + offset)
+        return self.pos
+
+    def _fetch(self, start: int, length: int) -> bytes:
+        end = min(self.size, start + length) - 1
+        t0 = time.monotonic()
+        try:
+            resp = self.store.client.get_object(Bucket=self.store.bucket, Key=self.key, Range=f"bytes={start}-{end}")
+            data = resp["Body"].read()
+        except ClientError as exc:
+            raise _wrap(exc, "a ranged read") from None
+        except BotoCoreError as exc:
+            raise _wrap(exc, "a ranged read") from None
+        self.seconds += time.monotonic() - t0
+        self.requests += 1
+        self.bytes_fetched += len(data)
+        if len(data) != end - start + 1:
+            raise StorageError("B2 returned fewer bytes than requested for a ranged read")
+        return data
+
+    def read(self, n=-1):
+        if n is None or n < 0:
+            n = self.size - self.pos
+        n = min(n, self.size - self.pos)
+        if n <= 0:
+            return b""
+        out = b""
+        buf_end = self._buf_start + len(self._buf)
+        if self._buf_start <= self.pos < buf_end:
+            out = self._buf[self.pos - self._buf_start : self.pos - self._buf_start + n]
+        have = len(out)
+        if have < n:
+            start = self.pos + have
+            want = n - have
+            data = self._fetch(start, max(want, self.readahead))
+            self._buf, self._buf_start = data, start
+            out += data[:want]
+        self.pos += n
+        return out
+

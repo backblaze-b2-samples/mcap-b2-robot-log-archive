@@ -1,0 +1,119 @@
+"""The archive workflow: upload, index, query, ranged extract, re-chunk, share."""
+
+import os
+import tempfile
+import time
+from pathlib import Path
+
+from .errors import ConfigError, NotFoundError, RecordingError
+from . import index, recording
+from .store import DEFAULT_PART, Store
+
+HOT_CHUNK_SIZE = 16 * 1024  # narrow chunks for a re-chunked topic file
+
+
+def archive(store: Store, path: Path, robot: str, session: str, part_size: int = DEFAULT_PART, verify: bool = False) -> dict:
+    """Upload one finished recording, then index it from what B2 now holds."""
+    if not path.is_file():
+        raise ConfigError(f"recording not found: {path}")
+    with path.open("rb") as fh:  # fail before any upload if the file is not an indexed MCAP
+        recording.read_summary(recording.open_reader(fh))
+    key = store.recording_key(robot, session)
+    t0 = time.monotonic()
+    up = store.upload_file(key, path, part_size, label=f"upload {robot}/{session}")
+    seconds = time.monotonic() - t0
+    if store.size_of(key) != up["bytes"]:
+        raise RecordingError("the uploaded object's size differs from the local file")
+    if store.stored_sha256(key) != up["sha256"] and up["parts"] > 1:
+        raise RecordingError("the uploaded object's stored SHA-256 differs from the local file")
+    verified = None
+    if verify:
+        sha, total = store.download_sha256(key)
+        if sha != up["sha256"] or total != up["bytes"]:
+            raise RecordingError("read-back of the uploaded object does not match the local file")
+        verified = True
+    ranged = store.ranged(key)
+    summary = recording.read_summary(recording.open_reader(ranged))
+    stats = recording.topic_stats(summary)
+    index_key = index.write_index(store, robot, session, stats, up["bytes"], key)
+    return {
+        **up, "robot": robot, "session": session, "seconds": seconds, "index_key": index_key,
+        "topics": len(stats), "index_bytes_fetched": ranged.bytes_fetched, "read_back_verified": verified,
+    }
+
+
+def _source(store: Store, robot: str, session: str, topic: str, use_topic_file: bool):
+    """Prefer a re-chunked topic file when one exists and really holds the topic."""
+    main_key = store.recording_key(robot, session)
+    if use_topic_file:
+        tkey = store.topic_key(robot, session, topic)
+        if store.size_of(tkey) is not None:
+            ranged = store.ranged(tkey)
+            try:
+                recording.channel_ids(recording.read_summary(recording.open_reader(ranged)), topic)
+                return tkey, "topic-file", ranged
+            except (NotFoundError, RecordingError):
+                pass
+    if store.size_of(main_key) is None:
+        raise NotFoundError(f"no recording archived for {robot}/{session}")
+    return main_key, "recording", store.ranged(main_key)
+
+
+def extract(
+    store: Store, robot: str, session: str, topic: str, start_ns: int, end_ns: int,
+    out: Path | None = None, use_topic_file: bool = True,
+) -> dict:
+    """Read `topic` over [start_ns, end_ns) using ranged GETs only, and report what crossed the wire."""
+    if end_ns <= start_ns:
+        raise ConfigError("the end of the window must be after its start")
+    _, kind, ranged = _source(store, robot, session, topic, use_topic_file)
+    t0 = time.monotonic()
+    reader = recording.open_reader(ranged)
+    summary = recording.read_summary(reader)
+    chunks = recording.resolve_chunks(summary, topic, start_ns, end_ns)
+    messages = list(recording.iter_window(reader, topic, start_ns, end_ns))
+    if out is not None:
+        recording.write_messages(out, messages, chunk_size=HOT_CHUNK_SIZE)
+    seconds = time.monotonic() - t0
+    return {
+        "robot": robot, "session": session, "topic": topic, "source": kind,
+        "object_bytes": ranged.size, "bytes_fetched": ranged.bytes_fetched, "requests": ranged.requests,
+        "fraction": ranged.bytes_fetched / ranged.size, "chunks": len(chunks), "messages": len(messages),
+        "digest": recording.digest(messages), "seconds": seconds,
+    }
+
+
+def rechunk(store: Store, robot: str, session: str, topic: str, part_size: int = DEFAULT_PART) -> dict:
+    """Write `topic` alone, in narrow chunks, to topics/ next to the full recording (which stays)."""
+    key = store.recording_key(robot, session)
+    if store.size_of(key) is None:
+        raise NotFoundError(f"no recording archived for {robot}/{session}")
+    ranged = store.ranged(key)
+    reader = recording.open_reader(ranged)
+    summary = recording.read_summary(reader)
+    recording.channel_ids(summary, topic)
+    stats = next(r for r in recording.topic_stats(summary) if r["topic"] == topic)
+    with tempfile.TemporaryDirectory() as tmp:
+        local = Path(tmp) / "topic.mcap"
+        count = recording.write_messages(
+            local, recording.iter_window(reader, topic, stats["start_ns"], stats["end_ns"] + 1), HOT_CHUNK_SIZE
+        )
+        tkey = store.topic_key(robot, session, topic)
+        up = store.upload_file(tkey, local, part_size, label=f"rechunk {topic}")
+    return {
+        "robot": robot, "session": session, "topic": topic, "key": tkey, "messages": count,
+        "topic_file_bytes": up["bytes"], "source_bytes_fetched": ranged.bytes_fetched,
+    }
+
+
+def share(store: Store, robot: str, session: str, expires: int, out: Path) -> str:
+    """Write a presigned link to `out` (mode 0600). The link is a bearer credential, so it is never printed."""
+    key = store.recording_key(robot, session)
+    if store.size_of(key) is None:
+        raise NotFoundError(f"no recording archived for {robot}/{session}")
+    url = store.presign(key, expires)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(url + "\n")
+    return key
