@@ -36,7 +36,11 @@ def read_mcap(path, topic):
 
 
 @pytest.fixture(scope="module")
-def archived(store, recordings):
+def archived(store, recordings, request):
+    # Pytest prints nothing during a long upload; say what is happening so the run does not look stuck.
+    reporter = request.config.pluginmanager.get_plugin("terminalreporter")
+    if reporter:
+        reporter.write_line("\n  archiving the test recordings (against real B2 this can take several minutes)...")
     big = ops.archive(store, recordings["big"], "robot-a", "session-01", PART, verify=True)
     small = ops.archive(store, recordings["small"], "robot-b", "session-02", PART, verify=True)
     return {"big": big, "small": small}
