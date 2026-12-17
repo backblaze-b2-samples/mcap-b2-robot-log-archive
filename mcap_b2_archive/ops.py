@@ -7,9 +7,10 @@ from pathlib import Path
 
 from .errors import ConfigError, NotFoundError, RecordingError
 from . import index, recording
-from .store import DEFAULT_PART, Store
+from .store import DEFAULT_PART, Progress, Store
 
 HOT_CHUNK_SIZE = 16 * 1024  # narrow chunks for a re-chunked topic file
+REWRITE_READAHEAD = 8 * 1024 * 1024  # block size for the sequential read of a re-chunk
 
 
 def archive(store: Store, path: Path, robot: str, session: str, part_size: int = DEFAULT_PART, verify: bool = False) -> dict:
@@ -28,7 +29,7 @@ def archive(store: Store, path: Path, robot: str, session: str, part_size: int =
         raise RecordingError("the uploaded object's stored SHA-256 differs from the local file")
     verified = None
     if verify:
-        sha, total = store.download_sha256(key)
+        sha, total = store.download_sha256(key, label=f"verify {robot}/{session}")
         if sha != up["sha256"] or total != up["bytes"]:
             raise RecordingError("read-back of the uploaded object does not match the local file")
         verified = True
@@ -93,16 +94,24 @@ def rechunk(store: Store, robot: str, session: str, topic: str, part_size: int =
     source_sha = store.stored_sha256(key)
     if not source_sha:
         raise RecordingError("the archived recording has no stored SHA-256; archive it again before re-chunking")
-    ranged = store.ranged(key)
+    # A re-chunk reads nearly the whole recording in order, so fetch big blocks: far fewer requests.
+    ranged = store.ranged(key, readahead=REWRITE_READAHEAD)
     reader = recording.open_reader(ranged)
     summary = recording.read_summary(reader)
     recording.channel_ids(summary, topic)
     stats = next(r for r in recording.topic_stats(summary) if r["topic"] == topic)
     with tempfile.TemporaryDirectory() as tmp:
         local = Path(tmp) / "topic.mcap"
-        count = recording.write_messages(
-            local, recording.iter_window(reader, topic, stats["start_ns"], stats["end_ns"] + 1), HOT_CHUNK_SIZE
-        )
+        # Reading the topic downloads most of the recording; show that so the step does not look hung.
+        progress = Progress(f"rechunk {topic} read", ranged.size)
+
+        def messages():
+            for item in recording.iter_window(reader, topic, stats["start_ns"], stats["end_ns"] + 1):
+                progress.update(min(ranged.bytes_fetched, ranged.size))
+                yield item
+            progress.update(min(ranged.bytes_fetched, ranged.size), force=True)
+
+        count = recording.write_messages(local, messages(), HOT_CHUNK_SIZE)
         tkey = store.topic_key(robot, session, topic)
         up = store.upload_file(tkey, local, part_size, label=f"rechunk {topic}", metadata={"source-sha256": source_sha})
     return {

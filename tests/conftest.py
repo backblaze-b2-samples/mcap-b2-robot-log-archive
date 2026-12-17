@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ReadTimeoutError
 
 from mcap_b2_archive import synth
 from mcap_b2_archive.config import REQUIRED, load_env_file, make_client
@@ -31,6 +31,7 @@ class FakeS3:
         self.ranged_gets: list[tuple[str, int]] = []
         self.aborted = 0
         self.fail_part: int | None = None
+        self.fail_get = 0  # next N ranged reads raise a read timeout
 
     def put_object(self, Bucket, Key, Body, Metadata=None, **kw):
         self.objects[Key] = bytes(Body)
@@ -46,6 +47,9 @@ class FakeS3:
         if Key not in self.objects:
             raise _client_error("NoSuchKey", 404, "GetObject")
         data = self.objects[Key]
+        if Range and self.fail_get > 0:
+            self.fail_get -= 1
+            raise ReadTimeoutError(endpoint_url="https://fake.invalid")
         if Range:
             start, end = (int(x) for x in Range.removeprefix("bytes=").split("-"))
             data = data[start : end + 1]

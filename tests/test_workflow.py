@@ -14,7 +14,7 @@ from mcap.reader import SeekingReader
 
 from mcap_b2_archive import index, ops, recording
 from mcap_b2_archive.errors import ConfigError, NotFoundError, RecordingError, StorageError
-from mcap_b2_archive.store import MIN_PART
+from mcap_b2_archive.store import FETCH_ATTEMPTS, MIN_PART, Store
 from mcap_b2_archive.synth import BASE_NS
 from tests.conftest import FakeS3
 
@@ -229,3 +229,37 @@ def test_query_rejects_an_inverted_window(store, capsys):
     from mcap_b2_archive import cli
     with pytest.raises(ConfigError):
         cli.cmd_query(type("A", (), {"topic": "/imu", "start": "10", "end": "5"}), store)
+
+
+def _archived_fake(recordings):
+    fake = FakeS3()
+    st = Store(fake, "b", "run/")
+    ops.archive(st, recordings["big"], "robot-a", "session-01", PART)
+    return fake, st
+
+
+def test_rechunk_reads_the_recording_in_few_large_requests(recordings):
+    fake, st = _archived_fake(recordings)
+    fake.ranged_gets.clear()
+    ops.rechunk(st, "robot-a", "session-01", "/imu", PART)
+    reads = [n for key, n in fake.ranged_gets if key.endswith("recording.mcap")]
+    print("rechunk ranged reads:", len(reads))
+    assert len(reads) <= 12 and max(reads) <= ops.REWRITE_READAHEAD
+
+
+def test_a_network_stall_during_a_ranged_read_is_retried(recordings, monkeypatch, capsys):
+    fake, st = _archived_fake(recordings)
+    monkeypatch.setattr("mcap_b2_archive.store.time.sleep", lambda s: None)
+    fake.fail_get = 2
+    rep = ops.rechunk(st, "robot-a", "session-01", "/imu", PART)
+    assert fake.fail_get == 0 and rep["messages"] > 0
+    assert capsys.readouterr().err.count("retrying") == 2
+
+
+def test_a_ranged_read_gives_up_after_repeated_network_errors(recordings, monkeypatch):
+    fake, st = _archived_fake(recordings)
+    monkeypatch.setattr("mcap_b2_archive.store.time.sleep", lambda s: None)
+    fake.fail_get = 100
+    with pytest.raises(StorageError):
+        ops.rechunk(st, "robot-a", "session-01", "/imu", PART)
+    assert fake.fail_get == 100 - FETCH_ATTEMPTS
