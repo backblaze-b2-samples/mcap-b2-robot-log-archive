@@ -100,6 +100,40 @@ exactly those objects later.
 Recordings must carry a summary and chunk index (the default for the `mcap` writers); an unindexed file
 is refused with a hint to run `mcap recover` first.
 
+## Options
+
+Run `python -m mcap_b2_archive <command> --help` for the list of any command. Here is what each option does,
+using the `archive` command as an example:
+
+```bash
+python -m mcap_b2_archive --root manual-test archive drive-0412.mcap \
+    --robot truck-07 --session 2026-04-12-run3 --verify --manifest manifest.json
+```
+
+| Part | Meaning |
+|---|---|
+| `--root manual-test` | A key prefix placed before `logs/`, so the objects land under `manual-test/logs/...`. It goes **before** the command name, and must be the same on every later command for that data. Empty by default. |
+| `archive` | The command. |
+| `drive-0412.mcap` | The local recording to upload. |
+| `--robot`, `--session` | Which robot and session the recording belongs to; together they form its key `logs/<robot>/<session>/`. Letters, digits, `.`, `_` and `-` only, up to 64 characters; the robot name `index` is reserved. |
+| `--verify` | After uploading, download the object again and compare its SHA-256 with the local file. It doubles the transfer, so on a very large file it adds a long wait. |
+| `--manifest manifest.json` | Write the list of every key this command wrote to a file, so `cleanup --manifest manifest.json` can delete exactly those objects later. |
+
+All options by command (`*` means required):
+
+| Command | Options |
+|---|---|
+| any | `--root PREFIX` before the command name; `--version` |
+| `generate` | `--out DIR`\*, `--robots N` (2), `--sessions N` (2), `--duration SECONDS` per recording (30, about 1.1 MiB per second), `--seed N` (1) |
+| `archive` | `FILE`\*, `--robot`\*, `--session`\*, `--part-size BYTES` (8 MiB; at least 5 MiB, the B2 minimum), `--verify`, `--manifest FILE` |
+| `archive-dir` | `DIR`\* holding `<robot>/<session>/recording.mcap`, `--part-size BYTES`, `--verify`, `--manifest FILE` |
+| `query` | `--topic`\*, `--start`\*, `--end`\* (epoch seconds or ISO-8601, such as `2026-04-12T09:30:00Z`) |
+| `extract` | `--robot`\*, `--session`\*, `--topic`\*, `--start`\*, `--end`\*, `--out FILE` (save the messages as an MCAP), `--no-topic-file` (ignore a re-chunked topic file and read the full recording) |
+| `rechunk` | `--robot`\*, `--session`\*, `--topic`\*, `--part-size BYTES`, `--manifest FILE` |
+| `share` | `--robot`\*, `--session`\*, `--out FILE`\* (written with mode 0600), `--expires SECONDS` (3600, at most 604800) |
+| `cleanup` | `--manifest FILE`\* |
+| `demo` | `--duration SECONDS` for the largest recording (40), `--keep` (leave the objects in B2; needs `--manifest`), `--manifest FILE`, `--nonce ID` (the id in the demo's `create-sample/.../<nonce>/` prefix; a new one each run by default) |
+
 ## Clean up
 
 `make demo` removes everything it wrote (every object version under its own
