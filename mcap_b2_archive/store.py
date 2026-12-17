@@ -14,6 +14,7 @@ from .errors import ConfigError, NotFoundError, StorageError
 
 MIN_PART = 5 * 1024 * 1024  # B2 minimum size of every part except the last
 DEFAULT_PART = 8 * 1024 * 1024
+FETCH_ATTEMPTS = 4  # tries per ranged read before giving up
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MAX_PRESIGN_SECONDS = 7 * 24 * 3600
 
@@ -219,14 +220,18 @@ class Store:
     def stored_sha256(self, key: str) -> Optional[str]:
         return self.stored_meta(key).get("sha256")
 
-    def download_sha256(self, key: str) -> tuple[str, int]:
+    def download_sha256(self, key: str, label: str = "verify") -> tuple[str, int]:
         """Stream the whole object and hash it (used only to verify an upload byte for byte)."""
         try:
-            body = self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
+            resp = self.client.get_object(Bucket=self.bucket, Key=key)
+            body = resp["Body"]
+            progress = Progress(label, resp.get("ContentLength") or 0)
             sha, total = hashlib.sha256(), 0
             for block in iter(lambda: body.read(1 << 20), b""):
                 sha.update(block)
                 total += len(block)
+                progress.update(total)
+            progress.update(total, force=True)
         except (ClientError, BotoCoreError) as exc:
             raise _wrap(exc, "a verification download") from None
         return sha.hexdigest(), total
@@ -290,13 +295,22 @@ class RangedObject:
     def _fetch(self, start: int, length: int) -> bytes:
         end = min(self.size, start + length) - 1
         t0 = time.monotonic()
-        try:
-            resp = self.store.client.get_object(Bucket=self.store.bucket, Key=self.key, Range=f"bytes={start}-{end}")
-            data = resp["Body"].read()
-        except ClientError as exc:
-            raise _wrap(exc, "a ranged read") from None
-        except BotoCoreError as exc:
-            raise _wrap(exc, "a ranged read") from None
+        # A ranged read is idempotent, so a network failure is retried. The client's own retries do
+        # not cover a stall while the body streams in (a long sleep, a dropped connection), which
+        # would otherwise abort a long re-chunk. Only completed reads count in the transfer report.
+        for attempt in range(1, FETCH_ATTEMPTS + 1):
+            try:
+                resp = self.store.client.get_object(Bucket=self.store.bucket, Key=self.key, Range=f"bytes={start}-{end}")
+                data = resp["Body"].read()
+                break
+            except ClientError as exc:
+                raise _wrap(exc, "a ranged read") from None
+            except BotoCoreError as exc:
+                if attempt == FETCH_ATTEMPTS:
+                    raise _wrap(exc, "a ranged read") from None
+                print(f"[ranged read] network error ({type(exc).__name__}), retrying {attempt}/{FETCH_ATTEMPTS - 1}",
+                      file=sys.stderr, flush=True)
+                time.sleep(min(2 ** attempt, 15))
         self.seconds += time.monotonic() - t0
         self.requests += 1
         self.bytes_fetched += len(data)
