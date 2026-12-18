@@ -286,3 +286,15 @@ def test_a_key_that_cannot_list_uploads_still_uploads(recordings):
     st = Store(fake, "b", "run/")
     rep = ops.archive(st, recordings["big"], "robot-a", "session-01", PART)
     assert rep["parts"] == 3 and fake.uploads == {}
+
+
+def test_rechunk_progress_starts_at_zero_and_never_repeats_a_line(recordings, capsys):
+    import re
+    fake, st = _archived_fake(recordings)
+    capsys.readouterr()
+    ops.rechunk(st, "robot-a", "session-01", "/imu", PART)
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("[rechunk /imu read]")]
+    pcts = [float(re.search(r"\]\s+([\d.]+)%", ln).group(1)) for ln in lines]
+    assert pcts[0] == 0.0 and pcts[-1] == 100.0
+    assert pcts == sorted(pcts)  # never goes backwards
+    assert len(lines) == len(set(lines))  # no line is printed twice
