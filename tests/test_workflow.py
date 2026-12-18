@@ -298,3 +298,16 @@ def test_rechunk_progress_starts_at_zero_and_never_repeats_a_line(recordings, ca
     assert pcts[0] == 0.0 and pcts[-1] == 100.0
     assert pcts == sorted(pcts)  # never goes backwards
     assert len(lines) == len(set(lines))  # no line is printed twice
+
+
+def test_single_put_prints_progress_from_zero_to_done(recordings, capsys):
+    import re
+    fake = FakeS3()
+    st = Store(fake, "b", "run/")
+    ops.archive(st, recordings["small"], "robot-b", "session-02", PART)  # 3 MiB: one put
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("[upload robot-b/session-02]")]
+    pcts = [float(re.search(r"\]\s+([\d.]+)%", ln).group(1)) for ln in lines]
+    assert pcts[0] == 0.0 and pcts[-1] == 100.0 and pcts == sorted(pcts)
+    assert lines[0].endswith("single put") and lines[-1].endswith("single put done")
+    assert all("single put" not in ln for ln in lines[1:-1])  # the label is not repeated on every line
+    assert len(lines) == len(set(lines))

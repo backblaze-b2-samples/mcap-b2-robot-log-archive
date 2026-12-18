@@ -36,7 +36,7 @@ class FakeS3:
         self.fail_list = False  # listing unfinished uploads is refused
 
     def put_object(self, Bucket, Key, Body, Metadata=None, **kw):
-        self.objects[Key] = bytes(Body)
+        self.objects[Key] = Body.read() if hasattr(Body, "read") else bytes(Body)
         self.meta[Key] = Metadata or {}
         return {}
 

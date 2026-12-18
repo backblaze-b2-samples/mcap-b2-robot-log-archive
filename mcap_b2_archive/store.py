@@ -118,10 +118,11 @@ class Store:
 
     # --- operations -------------------------------------------------------------------------
     def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream",
-                  metadata: Optional[dict] = None) -> None:
+                  metadata: Optional[dict] = None, on_progress: Optional[Callable[[int], None]] = None) -> None:
         extra = {"Metadata": metadata} if metadata else {}
+        body = _ProgressBody(data, on_progress) if on_progress else data
         try:
-            self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type, **extra)
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=body, ContentType=content_type, **extra)
         except (ClientError, BotoCoreError) as exc:
             raise _wrap(exc, "an upload") from None
         self.written.add(key)
@@ -183,8 +184,12 @@ class Store:
         self.abort_stale_uploads(key)
         progress = Progress(label, size)
         if size <= part_size:
-            self.put_bytes(key, path.read_bytes(), metadata=metadata)
-            progress.update(size, "single put", force=True)
+            # One request, so say it started (0%) and report bytes as they are sent: a big single
+            # put would otherwise print nothing until it was done.
+            progress.update(0, "single put", force=True)
+            self.put_bytes(key, path.read_bytes(), metadata=metadata,
+                           on_progress=lambda sent: progress.update(sent))
+            progress.update(size, "single put done", force=True)
             return {"key": key, "bytes": size, "sha256": digest, "parts": 1}
         if part_size < MIN_PART:
             raise ConfigError("part size must be at least 5 MiB")
