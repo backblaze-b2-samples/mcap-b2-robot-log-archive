@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from botocore.exceptions import ClientError, ReadTimeoutError
+from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 
 from mcap_b2_archive import synth
 from mcap_b2_archive.config import REQUIRED, load_env_file, make_client
@@ -32,6 +32,8 @@ class FakeS3:
         self.aborted = 0
         self.fail_part: int | None = None
         self.fail_get = 0  # next N ranged reads raise a read timeout
+        self.fail_abort = False  # cancelling an upload fails, as it does with no network
+        self.fail_list = False  # listing unfinished uploads is refused
 
     def put_object(self, Bucket, Key, Body, Metadata=None, **kw):
         self.objects[Key] = bytes(Body)
@@ -76,8 +78,16 @@ class FakeS3:
         return {}
 
     def abort_multipart_upload(self, Bucket, Key, UploadId):
+        if self.fail_abort:
+            raise EndpointConnectionError(endpoint_url="https://fake.invalid")
         self.uploads.pop(UploadId, None)
         self.aborted += 1
+
+    def list_multipart_uploads(self, Bucket, Prefix):
+        if self.fail_list:
+            raise _client_error("AccessDenied", 403, "ListMultipartUploads")
+        return {"Uploads": [{"Key": u["key"], "UploadId": uid} for uid, u in self.uploads.items()
+                            if u["key"].startswith(Prefix)]}
 
     def get_paginator(self, name):
         outer = self

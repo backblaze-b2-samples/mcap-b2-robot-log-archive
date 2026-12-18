@@ -94,6 +94,7 @@ class Store:
             root += "/"
         self.client, self.bucket, self.root = client, bucket, root
         self.written: set[str] = set()
+        self.unfinished: set[str] = set()  # keys whose failed upload could not be cancelled in B2
 
     # --- key layout -------------------------------------------------------------------------
     def session_prefix(self, robot: str, session: str) -> str:
@@ -151,6 +152,18 @@ class Store:
             raise _wrap(exc, "a listing") from None
         return keys
 
+    def abort_stale_uploads(self, key: str) -> None:
+        """Cancel unfinished multipart uploads of exactly `key`, left by an earlier run that could not
+        reach B2 to cancel them. Best effort: a key without the listing permission still uploads."""
+        try:
+            for up in self.client.list_multipart_uploads(Bucket=self.bucket, Prefix=key).get("Uploads", []):
+                if up["Key"] == key:
+                    self.client.abort_multipart_upload(Bucket=self.bucket, Key=key, UploadId=up["UploadId"])
+                    print(f"[upload] cancelled an unfinished upload of {key} left by an earlier run",
+                          file=sys.stderr, flush=True)
+        except (ClientError, BotoCoreError):
+            pass
+
     def upload_file(self, key: str, path: Path, part_size: int = DEFAULT_PART, label: str = "upload",
                     metadata: Optional[dict] = None) -> dict:
         """put_object for small files, multipart upload for anything larger than one part.
@@ -164,6 +177,7 @@ class Store:
                 sha.update(block)
         digest = sha.hexdigest()
         metadata["sha256"] = digest
+        self.abort_stale_uploads(key)
         progress = Progress(label, size)
         if size <= part_size:
             self.put_bytes(key, path.read_bytes(), metadata=metadata)
@@ -204,7 +218,11 @@ class Store:
             try:
                 self.client.abort_multipart_upload(Bucket=self.bucket, Key=key, UploadId=upload_id)
             except Exception:
-                pass
+                # No network to cancel with: say so instead of claiming nothing is left. The next
+                # upload of this key cancels the leftover (abort_stale_uploads).
+                self.unfinished.add(key)
+                print(f"[upload] could not cancel the unfinished upload of {key}: it is still open in B2; "
+                      "uploading this recording again cancels it", file=sys.stderr, flush=True)
             if isinstance(exc, (ClientError, BotoCoreError)):
                 raise _wrap(exc, "a multipart upload") from None
             raise
