@@ -268,6 +268,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     sys.stdout.reconfigure(line_buffering=True)  # keep stdout and progress (stderr) in order
     args = build_parser().parse_args(argv)
+    store = None
     try:
         store = build_store(args) if args.needs_b2 else None
         args.fn(args, store)
@@ -278,5 +279,9 @@ def main(argv=None) -> int:
         print(f"error[{type(exc).__name__}]: {exc}", file=sys.stderr)
         return exc.exit_code
     except KeyboardInterrupt:
-        print("interrupted; nothing partial was left in B2 and the archive is still usable", file=sys.stderr)
+        if store is not None and store.unfinished:
+            print("interrupted; an unfinished upload could not be cancelled and is still open in B2: "
+                  "uploading the same recording again cancels it", file=sys.stderr)
+        else:
+            print("interrupted; nothing partial was left in B2 and the archive is still usable", file=sys.stderr)
         return 130

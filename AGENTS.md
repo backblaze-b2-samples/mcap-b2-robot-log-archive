@@ -53,7 +53,9 @@ GET requests. Hot topics can be re-chunked into narrow per-topic files.
   couple of seconds.
 - Errors are `ArchiveError` subclasses with their own exit codes (2 configuration or input, 3 not
   found, 4 B2 refused or unreachable, 5 corrupt recording) and short secret-safe messages. A failed or
-  interrupted multipart upload is aborted, so nothing partial is left and the archive stays usable.
+  interrupted multipart upload is aborted, so nothing partial is left and the archive stays usable. If B2 cannot
+  be reached to cancel it, a warning says the upload is still open, and the next upload of the same key
+  cancels it (`Store.abort_stale_uploads`).
 - Library safety defaults stay on: chunk CRCs are validated on every read and `RECORD_SIZE_LIMIT`
   caps record size (`recording.open_reader`). Negative tests: `test_corrupt_chunk_is_detected_by_crc_validation`,
   `test_oversized_record_claims_are_refused`; robot and session names are checked by `store.check_name`.

@@ -263,3 +263,26 @@ def test_a_ranged_read_gives_up_after_repeated_network_errors(recordings, monkey
     with pytest.raises(StorageError):
         ops.rechunk(st, "robot-a", "session-01", "/imu", PART)
     assert fake.fail_get == 100 - FETCH_ATTEMPTS
+
+
+def test_upload_that_cannot_be_cancelled_is_reported_and_cancelled_by_the_next_upload(recordings, capsys):
+    fake = FakeS3()
+    fake.fail_part, fake.fail_abort = 2, True  # the part fails, and so does cancelling it (no network)
+    st = Store(fake, "b", "run/")
+    with pytest.raises(StorageError):
+        ops.archive(st, recordings["big"], "robot-a", "session-01", PART)
+    key = st.recording_key("robot-a", "session-01")
+    assert len(fake.uploads) == 1 and st.unfinished == {key}  # still open in B2, and we know it
+    assert "still open in B2" in capsys.readouterr().err
+    fake.fail_part, fake.fail_abort = None, False
+    rep = ops.archive(st, recordings["big"], "robot-a", "session-01", PART)
+    assert fake.uploads == {} and key in fake.objects and rep["parts"] == 3  # the leftover is gone
+    assert "cancelled an unfinished upload" in capsys.readouterr().err
+
+
+def test_a_key_that_cannot_list_uploads_still_uploads(recordings):
+    fake = FakeS3()
+    fake.fail_list = True
+    st = Store(fake, "b", "run/")
+    rep = ops.archive(st, recordings["big"], "robot-a", "session-01", PART)
+    assert rep["parts"] == 3 and fake.uploads == {}
