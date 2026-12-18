@@ -311,3 +311,16 @@ def test_single_put_prints_progress_from_zero_to_done(recordings, capsys):
     assert lines[0].endswith("single put") and lines[-1].endswith("single put done")
     assert all("single put" not in ln for ln in lines[1:-1])  # the label is not repeated on every line
     assert len(lines) == len(set(lines))
+
+
+def test_upload_progress_ignores_the_checksum_pass_and_follows_the_send():
+    from mcap_b2_archive.store import _ProgressBody
+
+    seen = []
+    body = _ProgressBody(b"x" * 100, seen.append)
+    body.read(100)  # checksum pass: fast, not network progress
+    assert seen == []
+    body.seek(0)    # botocore rewinds before the real send
+    body.read(20)
+    body.read(80)
+    assert seen == [20, 100]

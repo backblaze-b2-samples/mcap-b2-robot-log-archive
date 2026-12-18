@@ -63,15 +63,27 @@ class Progress:
 
 
 class _ProgressBody(io.BytesIO):
-    """Part body that reports how many bytes have been sent while botocore reads it."""
+    """Part body that reports how many bytes have been sent while botocore reads it.
+
+    botocore first reads the whole body in milliseconds to compute a checksum, rewinds it, and only then
+    sends it. Reads before the first rewind are that checksum pass, not network progress, so they are not
+    reported; after a rewind the position is the real send position.
+    """
 
     def __init__(self, data: bytes, report: Callable[[int], None]):
         super().__init__(data)
         self._report = report
+        self._sending = False
+
+    def seek(self, pos, whence=0):
+        if pos == 0 and whence == 0 and self.tell() > 0:
+            self._sending = True
+        return super().seek(pos, whence)
 
     def read(self, size=-1):
         chunk = super().read(size)
-        self._report(self.tell())
+        if self._sending:
+            self._report(self.tell())
         return chunk
 
 
