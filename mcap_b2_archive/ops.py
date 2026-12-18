@@ -102,14 +102,19 @@ def rechunk(store: Store, robot: str, session: str, topic: str, part_size: int =
     stats = next(r for r in recording.topic_stats(summary) if r["topic"] == topic)
     with tempfile.TemporaryDirectory() as tmp:
         local = Path(tmp) / "topic.mcap"
-        # Reading the topic downloads most of the recording; show that so the step does not look hung.
+        # Reading the topic walks most of the recording; show how far through it we are so the step
+        # does not look hung. This is the read position, not bytes fetched: the summary and the
+        # read-ahead blocks fetched before the first message would otherwise make it start near 12%.
         progress = Progress(f"rechunk {topic} read", ranged.size)
 
         def messages():
+            seen = 0
+            progress.update(0, force=True)
             for item in recording.iter_window(reader, topic, stats["start_ns"], stats["end_ns"] + 1):
-                progress.update(min(ranged.bytes_fetched, ranged.size))
+                seen = max(seen, min(ranged.tell(), ranged.size))
+                progress.update(seen)
                 yield item
-            progress.update(min(ranged.bytes_fetched, ranged.size), force=True)
+            progress.update(ranged.size, force=True)
 
         count = recording.write_messages(local, messages(), HOT_CHUNK_SIZE)
         tkey = store.topic_key(robot, session, topic)

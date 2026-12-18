@@ -41,6 +41,7 @@ class Progress:
         self.label, self.total, self.interval = label, total, interval
         self.stream = stream or sys.stderr
         self._last = 0.0
+        self._shown = None  # (done, note) of the last printed line, so a forced repeat is not printed twice
         self._div = 1024 * 1024 if unit == "MiB" else 1
         self.unit = unit
 
@@ -48,7 +49,9 @@ class Progress:
         now = time.monotonic()
         if not force and now - self._last < self.interval:
             return
-        self._last = now
+        if (done, note) == self._shown:
+            return
+        self._last, self._shown = now, (done, note)
         pct = 100 * done / self.total if self.total else 100
         fmt = ".1f"
         print(
