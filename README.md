@@ -5,147 +5,48 @@ topics in Parquet, finds the sessions that contain a topic in a time window, and
 back with ranged GET requests, so a one-second look at a lidar or IMU stream does not mean downloading a
 multi-gigabyte log. It stores its data in [Backblaze B2 Cloud Storage](https://www.backblaze.com/sign-up/ai-cloud-storage?utm_source=github&utm_medium=referral&utm_campaign=ai_artifacts&utm_content=b2ai-mcap-robot-log-archive) through boto3 and the S3-compatible API.
 
-## Quick start
+## Prerequisites
 
-You need Python 3.10 to 3.13, a Backblaze B2 bucket, and an application key for that bucket. The key needs
-the capabilities **listFiles, readFiles, writeFiles and deleteFiles** (a key limited to that one bucket is
-enough). Listing is how `query` finds sessions, writing includes cancelling unfinished uploads, and
-deleting is how `cleanup` and the demo remove what they wrote. The sample never changes bucket settings,
-lifecycle rules, CORS or keys.
+- [ ] Python 3.10 to 3.13 (`make setup PYTHON=python3.13` if `python3` is older or newer), `make` and `git`
+- [ ] A Backblaze B2 bucket
+- [ ] An application key for it with the capabilities `listFiles`, `readFiles`, `writeFiles` and `deleteFiles`
+  (a key limited to that one bucket is enough). Listing is how `query` finds sessions, writing includes
+  cancelling unfinished uploads, and deleting is how `cleanup` and the demo remove what they wrote.
+- [ ] Disk space for the recordings you generate or download
+
+The sample never changes bucket settings, lifecycle rules, CORS or keys.
+
+## Quickstart
 
 ```bash
 git clone https://github.com/backblaze-b2-samples/mcap-b2-robot-log-archive.git
 cd mcap-b2-robot-log-archive
-make setup            # use `make setup PYTHON=python3.13` if python3 is older than 3.10 or newer than 3.13
-cp .env.example .env  # then fill in your B2 values
-make test             # offline tests always; tests against your bucket when .env is filled in
+make setup
+cp .env.example .env    # then fill in your B2 values (see Configuration)
+make test
 make demo
 ```
 
-Fill `.env` with these values (or export them in your shell; the environment wins over `.env`):
-
-| Variable | What to put |
+| Step | Expected output |
 |---|---|
-| `B2_APPLICATION_KEY_ID` | The key id of the application key. |
-| `B2_APPLICATION_KEY` | The application key itself. It is shown once, when you create it. |
-| `B2_BUCKET_NAME` | The name of your bucket. |
-| `B2_REGION` | The region of the bucket. The S3 endpoint is derived from it. |
-| `B2_PUBLIC_URL_BASE` | Not used by this sample; leave it commented out. |
+| `make setup` | the pinned dependencies install into `.venv` |
+| `make test` | offline tests pass; with `.env` filled in, tests against your bucket run too |
+| `make demo` | `== 1.` to `== 6.` steps, then `cleanup: removed N object version(s) this demo wrote` and `demo OK` |
 
 The examples below write `python -m mcap_b2_archive ...`. Activate the virtual environment first
 (`source .venv/bin/activate`), or write `.venv/bin/python` instead of `python`.
 
-`make test` runs the offline tests and, with `.env` filled in, also tests against your bucket. The B2 tests
-upload two synthetic recordings (one of about 22 MiB, one of 3 s), so on a slow uplink they take minutes
-(about 5 minutes on a home connection); pytest runs with `-v` so each test name appears as it runs. They write only under
-`create-sample/mcap-b2-robot-log-archive/<nonce>/` and remove exactly what they wrote.
-
-`make demo` generates synthetic camera, lidar, IMU and CAN recordings (about 1.1 MiB per second of
-recording; about 90 MiB in total with the default settings), uploads them, queries the index, reads one topic
-over a one-second window, re-chunks a hot topic and reads it again. Upload time depends on your uplink:
-use `python -m mcap_b2_archive demo --duration 10` for a much smaller run.
-
-## Expected output
-
-This is a real run from a laptop on a slow home uplink (about 0.2 MiB/s; host: macOS arm64, Python 3.13, region
-`us-east-005`, mcap `1.7.0`, pyarrow `26.0.1`). Your numbers for time will differ; the byte counts for a
-given recording size will match.
-
-```text
-demo prefix: create-sample/mcap-b2-robot-log-archive/20261214T181733Z-fa32-demo/
-== 1. generate recordings (camera, lidar, IMU, CAN)
-== 2. archive with multipart upload, verify byte for byte, build the Parquet index
-archived robot-a/session-01: 44.66 MiB in 6 part(s), 209.0s, 4 topics indexed, read-back verified
-archived robot-a/session-02: 22.33 MiB in 3 part(s), 127.0s, 4 topics indexed, read-back verified
-archived robot-b/session-01: 22.33 MiB in 3 part(s), 176.3s, 4 topics indexed, read-back verified
-== 3. which sessions have /imu between 2026-01-01T00:00:20.000Z and 2026-01-01T00:00:21.000Z?
-robot      session       messages  topic range (chunk granularity)                           size
-robot-a    session-01        4000  2026-01-01T00:00:00.000Z .. 2026-01-01T00:00:39.990Z   44.66 MiB
-== 4. read /camera/front over that 1 s window from the largest recording (ranged GETs)
-  source            recording (robot-a/session-01)
-  object size       44.66 MiB
-  bytes fetched     1.47 MiB  (3.28% of the object)
-  ranged GETs       13
-  chunks needed     5
-  messages read     10 on /camera/front
-  read time         2889 ms
-  messages vs local source: identical
-== 5. hot topic /imu: read, re-chunk, read again
-  source            recording (robot-a/session-01)
-  object size       44.66 MiB
-  bytes fetched     1.47 MiB  (3.28% of the object)
-  ranged GETs       13
-  chunks needed     5
-  messages read     100 on /imu
-  read time         2869 ms
-re-chunked /imu: 4000 messages, 0.56 MiB topic file (read 44.62 MiB of the full recording); the full recording stays
-  source            topic-file (robot-a/session-01)
-  object size       0.56 MiB
-  bytes fetched     0.13 MiB  (22.75% of the object)
-  ranged GETs       4
-  chunks needed     2
-  messages read     100 on /imu
-  read time         247 ms
-  bytes fetched: 1.47 MiB -> 0.13 MiB (11x fewer); same messages: True
-== 6. presigned link for a visualization tool
-  link works: fetched 8 bytes, MCAP magic present
-== cleanup: removed 7 object version(s) this demo wrote
-demo OK
-```
-
-## Run on a real recording
-
-The synthetic demo is small. This is the same workflow on a real robot recording that the sample did not
-generate: one bimanual xArm6 session from the Labelbox
-[robotics-datasets](https://huggingface.co/datasets/Labelbox/robotics-datasets) collection (CC BY 4.0, which
-allows commercial use with credit). The file is `data/bimanual/xarm6/place_clothing_into_basket/recording_0021.mcap`:
-922.87 MiB, 17.1 s, 501 chunks, 23,968 messages on 20 topics (four camera streams, arm and end-effector
-proprioception at about 250 Hz, leader-arm commands, inverse-kinematics solutions and transforms).
-
-> Data: Labelbox Robotics. *LBX Robotics Datasets — Bimanual xArm Manipulation.* Hugging Face, 2026.
-> https://huggingface.co/datasets/Labelbox/robotics-datasets, licensed CC BY 4.0.
-
-Download it and run the workflow (the file is 923 MiB, and the upload took about 96 minutes on a home
-uplink of roughly 0.16 MiB/s; uploads send one part at a time, so a faster connection is what shortens it):
-
-```bash
-curl -L -o recording_0021.mcap \
-  https://huggingface.co/datasets/Labelbox/robotics-datasets/resolve/main/data/bimanual/xarm6/place_clothing_into_basket/recording_0021.mcap
-
-python -m mcap_b2_archive --root real-run archive recording_0021.mcap --robot xarm6 --session place-clothing-0021 --manifest real.json
-python -m mcap_b2_archive --root real-run query --topic /left-arm-proprio --start 5 --end 6
-python -m mcap_b2_archive --root real-run extract --robot xarm6 --session place-clothing-0021 \
-    --topic /left-arm-proprio --start 5 --end 6 --out before.mcap
-python -m mcap_b2_archive --root real-run rechunk --robot xarm6 --session place-clothing-0021 \
-    --topic /left-arm-proprio --manifest real.json
-python -m mcap_b2_archive --root real-run extract --robot xarm6 --session place-clothing-0021 \
-    --topic /left-arm-proprio --start 5 --end 6 --out after.mcap
-python -m mcap_b2_archive cleanup --manifest real.json
-```
-
-This recording uses relative timestamps that start at 0 (1970 in ISO-8601), so the window is given in epoch
-seconds, `--start 5 --end 6`. A real run (host and region not recorded; a home connection, mcap `1.7.0`):
-
-| Step | Result |
-|---|---|
-| `archive` | 922.87 MiB in 116 parts, 5779 s, 20 topics indexed |
-| `extract` `/left-arm-proprio`, 1 s, from the recording | 50.93 MiB fetched (5.52 % of the object), 62 ranged GETs, 29 chunks, 250 messages, 37.0 s |
-| `extract` `/top-left-camera/image-raw`, 1 s, from the recording | the same 50.93 MiB, 62 GETs and 29 chunks, 30 messages, 33.3 s |
-| `rechunk` `/left-arm-proprio` | 4285 messages in a 1.06 MiB topic file; read 930.94 MiB of the recording once |
-| `extract` `/left-arm-proprio`, 1 s, from the topic file | 0.19 MiB fetched, 5 ranged GETs, 4 chunks, 250 messages, 0.63 s |
-| messages before and after `rechunk` | identical (250 and 250, compared message by message) |
-| `share` link | a ranged request for the first 8 bytes returned HTTP 206 and the MCAP magic |
-
-Both reads from the recording fetch the same bytes because every chunk mixes all the topics: the arm signals
-are a few KiB, but each chunk also carries the camera frames. Re-chunking the topic turns 50.93 MiB into
-0.19 MiB (about 270 times fewer bytes, about 59 times faster) for the same messages. These figures are from
-one run of one recording; yours will differ with the recording, the region and the connection.
+`make test` writes only under its own test prefix and removes exactly what it wrote. The tests against B2 upload two synthetic recordings (about 22 MiB and 3 s), so on a slow uplink they
+take minutes. `make demo` generates synthetic camera, lidar, IMU and CAN recordings (about 1.1 MiB per
+second; about 90 MiB with the defaults), uploads them, queries the index, reads one topic over a one-second
+window, re-chunks a hot topic and reads it again, then deletes what it wrote. Upload time depends on your
+uplink: `python -m mcap_b2_archive demo --duration 10` is a much smaller run. A sample log of the demo, with
+timings, is in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Walkthrough with synthetic recordings
 
-This is the whole workflow on small recordings, with about 67 MiB uploaded. Everything lands under the prefix
-`try-it/`, and the last command removes it. Use the same `--root` on every command that reads or writes
-the same data.
+The whole workflow on small recordings, about 67 MiB uploaded. Everything lands under the prefix `try-it/`,
+and the cleanup removes it. Use the same `--root` on every command that reads or writes the same data.
 
 ```bash
 # 1. two robots x three sessions of 10 s each (about 11 MiB per recording), written to a local folder
@@ -173,6 +74,15 @@ python -m mcap_b2_archive --root try-it share --robot robot-a --session session-
 python -m mcap_b2_archive cleanup --manifest try-it.json
 rm -rf /tmp/mcap-fleet imu.mcap link.txt
 ```
+
+| Step | Expected output |
+|---|---|
+| 2 | one line per session: `archived robot-a/session-01: ... read-back verified` |
+| 3 | a table with the 6 sessions, each with its `/imu` message count and time range |
+| 4 | a transfer report: `source recording`, with a small share of the object in `bytes fetched` |
+| 5 | `re-chunked /imu: ...`, then a report with `source topic-file` and fewer bytes fetched |
+| 6 | nothing printed: the link is in `link.txt` |
+| 7 | `removed N object version(s) listed in the manifest` |
 
 ## Use it on your own recordings
 
@@ -215,7 +125,127 @@ Things to know about these commands:
 Recordings must carry a summary and chunk index (the default for the `mcap` writers); an unindexed file
 is refused with a hint to run `mcap recover` first.
 
-## Options
+### With a real recording
+
+To try a recording the sample did not generate, use one bimanual xArm6 session from the Labelbox
+[robotics-datasets](https://huggingface.co/datasets/Labelbox/robotics-datasets) collection (CC BY 4.0, which
+allows commercial use with credit): `data/bimanual/xarm6/place_clothing_into_basket/recording_0021.mcap`,
+922.87 MiB, 17.1 s, 501 chunks, 23,968 messages on 20 topics (four camera streams, arm and end-effector
+proprioception at about 250 Hz, leader-arm commands, inverse-kinematics solutions and transforms).
+
+> Data: Labelbox Robotics. *LBX Robotics Datasets — Bimanual xArm Manipulation.* Hugging Face, 2026.
+> https://huggingface.co/datasets/Labelbox/robotics-datasets, licensed CC BY 4.0.
+
+The file is 923 MiB, so the upload takes minutes to hours depending on your connection;
+[docs/benchmarks.md](docs/benchmarks.md) has the times measured for it.
+
+```bash
+curl -L -o recording_0021.mcap \
+  https://huggingface.co/datasets/Labelbox/robotics-datasets/resolve/main/data/bimanual/xarm6/place_clothing_into_basket/recording_0021.mcap
+
+python -m mcap_b2_archive --root real-run archive recording_0021.mcap --robot xarm6 --session place-clothing-0021 --manifest real.json
+python -m mcap_b2_archive --root real-run query --topic /left-arm-proprio --start 5 --end 6
+python -m mcap_b2_archive --root real-run extract --robot xarm6 --session place-clothing-0021 \
+    --topic /left-arm-proprio --start 5 --end 6 --out before.mcap
+python -m mcap_b2_archive --root real-run rechunk --robot xarm6 --session place-clothing-0021 \
+    --topic /left-arm-proprio --manifest real.json
+python -m mcap_b2_archive --root real-run extract --robot xarm6 --session place-clothing-0021 \
+    --topic /left-arm-proprio --start 5 --end 6 --out after.mcap
+python -m mcap_b2_archive cleanup --manifest real.json
+```
+
+This recording uses relative timestamps that start at 0 (1970 in ISO-8601), so the window is given in epoch
+seconds, `--start 5 --end 6`. Both reads from the recording fetch the same bytes because every chunk mixes all
+the topics: the arm signals are a few KiB, but each chunk also carries the camera frames. The read from the
+topic file after `rechunk` fetches far less.
+
+## Architecture
+
+```text
+ local MCAP --archive--> B2: logs/<robot>/<session>/recording.mcap        (multipart, up to --workers parts at once)
+                    \--> B2: logs/index/<robot>/<session>.parquet          (topics, counts, time ranges)
+
+ query    --> reads the Parquet files only
+ extract  --> chunk index --> ranged GETs of the chunks in the window --> messages
+ rechunk  --> B2: logs/<robot>/<session>/topics/<topic>-<hash>.mcap       (one topic, 16 KiB chunks)
+```
+
+1. `archive` hashes the file, then uploads it to `logs/<robot>/<session>/recording.mcap` with
+   `create_multipart_upload`, `upload_part` and `complete_multipart_upload` (a single `put_object` for
+   files up to one part). It checks the size with `head_object` and the stored SHA-256, and `--verify`
+   downloads the object and compares its SHA-256 to the local file.
+2. It then reads the object back through `RangedObject`, a seekable file whose every read is a
+   `get_object` request with a `Range` header, and hands it to the `mcap` seeking reader. The reader loads
+   only the footer, the summary and the chunk index, and the sample writes one Parquet file per session to
+   `logs/index/<robot>/<session>.parquet`: topic, schema, message count, time range, chunk count, size.
+3. `query` lists and reads those small Parquet files and filters them, so it never opens a recording.
+4. `extract` resolves which chunks hold the topic inside the window from the chunk index and fetches those
+   chunks with ranged GETs. The writer interleaves topics inside chunks, so a window costs every chunk it
+   touches, whichever topic you want. The transfer report counts the bytes that really crossed the
+   network, read-ahead included.
+5. `rechunk` reads a topic once, writes it alone in 16 KiB chunks to
+   `logs/<robot>/<session>/topics/`, and from then on `extract` uses that file when it exists. The full
+   recording stays in B2.
+6. `share` creates a presigned `get_object` link with `generate_presigned_url`.
+
+**Multipart upload.** The file is read in the main thread and up to `--workers` parts are in flight at once, so
+memory use is about `workers` times the part size. Parts are sorted by number before the upload is completed.
+When a part fails, the pending ones are cancelled, the running ones finish, and the upload is aborted so nothing
+partial is left. Ctrl+C does the same.
+
+**One S3 client.** The only client is built in `mcap_b2_archive/config.py`, with the user agent
+`b2ai-mcap-robot-log-archive`. The endpoint is derived from `B2_REGION`.
+
+### When to use it
+
+- You keep whole recordings (for audit, replay or later labelling) and mostly want a few topics over a
+  few seconds, such as a lidar sweep before an incident or a CAN trace around a fault.
+- Recordings are MCAP files with a summary and chunk index, written with several topics interleaved.
+- You want to find the right session first, across many robots, without opening each recording.
+
+### When not to use it
+
+- You read most of every recording: download it whole, or use a bulk transfer tool.
+- Your recordings are not MCAP, or are unindexed ROS 2 `.db3` bags; convert them first.
+- You need low-latency reads: each ranged GET is a network round trip, so reading many small chunks is
+  slower than one local read.
+- You need to update or query message contents: this indexes topics and time ranges, not messages.
+
+## Scope
+
+- Topic time ranges in the index are at chunk granularity, so a query can name a session whose topic has
+  no message inside the exact window. `extract` then reports zero messages.
+- The sample does not record on a robot, convert ROS 2 bags, draw a visualization, label or train.
+  Visualization tools that accept a URL can use the `share` link.
+- One `extract` holds its window's messages in memory; keep windows to seconds or a few minutes.
+- The synthetic recordings carry opaque camera and lidar bytes, not real images or point clouds.
+- Re-archiving a session replaces its recording and index. A topic file cut from the old recording
+  stays in B2 but is ignored (it records the SHA-256 of the recording it came from), so reads fall back
+  to the new recording until you `rechunk` again.
+- Index files are rewritten for a session each time you archive it; there is no catalog service and no
+  locking, so archive a given session from one place at a time.
+- B2 allows at most 10,000 parts per object. With the default 8 MiB part size the largest recording is
+  about 78 GiB, and the sample does not check this; pass a larger `--part-size` for bigger files.
+- A multipart upload holds about `--workers` parts in memory; a file at or below the part size goes up as one
+  request, read into memory whole. More workers help only while your uplink has room, and a VPN can slow the
+  uplink more than anything else; [docs/benchmarks.md](docs/benchmarks.md) has measured examples. A part that
+  fails ends the upload; parts are not retried one by one. `--verify` downloads the object again, which doubles
+  the transfer.
+- Times and fractions printed by the demo describe that run only. Real robots, longer recordings and other
+  regions will give different ones.
+
+## Configuration
+
+Fill `.env` with these values (or export them in your shell; the environment wins over `.env`). Names are
+exact and have no aliases.
+
+| Variable | What to put |
+|---|---|
+| `B2_APPLICATION_KEY_ID` | The key id of the application key. |
+| `B2_APPLICATION_KEY` | The application key itself. It is shown once, when you create it. |
+| `B2_BUCKET_NAME` | The name of your bucket. |
+| `B2_REGION` | The region of the bucket. The S3 endpoint is derived from it. |
+| `B2_PUBLIC_URL_BASE` | Not used by this sample; leave it commented out. |
 
 Run `python -m mcap_b2_archive <command> --help` for the list of any command. Here is what each option does,
 using the `archive` command as an example:
@@ -240,8 +270,8 @@ All options by command (`*` means required):
 |---|---|
 | any | `--root PREFIX` before the command name; `--version` |
 | `generate` | `--out DIR`\*, `--robots N` (2), `--sessions N` (2), `--duration SECONDS` per recording (30, about 1.1 MiB per second), `--seed N` (1) |
-| `archive` | `FILE`\*, `--robot`\*, `--session`\*, `--part-size BYTES` (8 MiB; at least 5 MiB, the B2 minimum), `--verify`, `--manifest FILE` |
-| `archive-dir` | `DIR`\* holding `<robot>/<session>/recording.mcap`, `--part-size BYTES`, `--verify`, `--manifest FILE` |
+| `archive` | `FILE`\*, `--robot`\*, `--session`\*, `--part-size BYTES` (8 MiB; at least 5 MiB, the B2 minimum), `--workers N` (4; parts sent at the same time, 1 to 16), `--verify`, `--manifest FILE` |
+| `archive-dir` | `DIR`\* holding `<robot>/<session>/recording.mcap`, `--part-size BYTES`, `--workers N`, `--verify`, `--manifest FILE` |
 | `query` | `--topic`\*, `--start`\*, `--end`\* (epoch seconds or ISO-8601, such as `2026-04-12T09:30:00Z`) |
 | `extract` | `--robot`\*, `--session`\*, `--topic`\*, `--start`\*, `--end`\*, `--out FILE` (save the messages as an MCAP), `--no-topic-file` (ignore a re-chunked topic file and read the full recording) |
 | `rechunk` | `--robot`\*, `--session`\*, `--topic`\*, `--part-size BYTES`, `--manifest FILE` |
@@ -252,9 +282,11 @@ All options by command (`*` means required):
 ## Reading the output
 
 - **Progress lines** go to stderr, at most one a second, so you can tell a long step from a hung one:
-  `[upload robot-a/session-01]  42.5%  4.8/11.2 MiB  part 1`. The label names the step (`generate`,
-  `upload`, `verify`, `rechunk`); `part N` is the multipart part being sent. A recording at or below
-  `--part-size` goes up as one `put_object` and shows `single put`.
+  `[upload robot-a/session-01]  42.5%  4.8/11.2 MiB  parts 1/2 done`. The label names the step (`generate`,
+  `upload`, `verify`, `rechunk`); `parts N/M done` counts the finished parts of a multipart upload. A recording
+  at or below `--part-size` goes up as one `put_object` and shows `single put`. With many workers the parts
+  finish at about the same time, so `parts N/M done` can stay at 0 until near the end; the percentage of
+  bytes is what shows the progress.
 - **Transfer report** (`extract`): `source` is `recording` or `topic-file`; `object size` is the object the
   bytes came from; `bytes fetched` is what crossed the network, read-ahead included, with its share of the
   object; `ranged GETs` is the number of requests; `chunks needed` is how many chunks overlap the window;
@@ -264,28 +296,10 @@ All options by command (`*` means required):
   integrity check; `130` stopped with Ctrl+C; `1` an unexpected error (a traceback, such as a manifest
   that is not valid JSON). Error messages are short and never contain credentials, bucket names or links.
 
-## If something fails
-
-- **An upload is cut** (network down, Ctrl+C, computer asleep): the command stops with code 4 or 130 and
-  cancels the unfinished multipart upload, so no partial object appears. If B2 cannot be reached to cancel
-  it, a warning says the upload is still open; uploading the same recording again cancels it. A manifest is
-  written only when the command succeeds, so a failed `archive` does not add to it.
-- **A ranged read stalls or fails:** it is tried up to 4 times with a growing wait and then gives up with
-  code 4. Uploads and the `--verify` download have no retry of their own: run the command again.
-- **`B2 refused ... AccessDenied`:** the key lacks a capability for this bucket (see Quick start).
-  `InvalidAccessKeyId` or `SignatureDoesNotMatch` means the key id or key is wrong. `NoSuchBucket` can also
-  mean the key cannot see the bucket. A key that cannot list still uploads, but without cancelling
-  stale uploads.
-- **Cannot reach B2:** check `B2_REGION` against the bucket's region, and your network.
-- **`archive` says the object size differs:** the object in B2 is not what you uploaded. This happens when
-  something else archived the same session at the same moment. Archive it again from one place.
-- **`query` finds a session but `extract` returns 0 messages:** the index is at chunk granularity, see
-  Limits.
-
 ## Clean up
 
 `make demo` removes everything it wrote (every object version under its own
-`create-sample/mcap-b2-robot-log-archive/<nonce>/` prefix) when it finishes, and prints how many. If you
+test prefix) when it finishes, and prints how many. If you
 archived recordings of your own, they stay until you delete them from the bucket yourself. To keep a
 demo's objects, run `python -m mcap_b2_archive demo --keep --manifest demo.json`, and remove exactly those
 objects later with `make cleanup MANIFEST=demo.json`.
@@ -302,83 +316,63 @@ objects later with `make cleanup MANIFEST=demo.json`.
 - Commands that write add to the manifest you name instead of replacing it, so one manifest can cover a
   whole session of work.
 
-## How it works
+## Troubleshooting
 
-1. `archive` hashes the file, then uploads it to `logs/<robot>/<session>/recording.mcap` with
-   `create_multipart_upload`, `upload_part` and `complete_multipart_upload` (a single `put_object` for
-   files up to one part). It checks the size with `head_object` and the stored SHA-256, and `--verify`
-   downloads the object and compares its SHA-256 to the local file.
-2. It then reads the object back through `RangedObject`, a seekable file whose every read is a
-   `get_object` request with a `Range` header, and hands it to the `mcap` seeking reader. The reader loads
-   only the footer, the summary and the chunk index, and the sample writes one Parquet file per session to
-   `logs/index/<robot>/<session>.parquet`: topic, schema, message count, time range, chunk count, size.
-3. `query` lists and reads those small Parquet files and filters them, so it never opens a recording.
-4. `extract` resolves which chunks hold the topic inside the window from the chunk index and fetches those
-   chunks with ranged GETs. The writer interleaves topics inside chunks, so a window costs every chunk it
-   touches, whichever topic you want. The transfer report counts the bytes that really crossed the
-   network, read-ahead included.
-5. `rechunk` reads a topic once, writes it alone in 16 KiB chunks to
-   `logs/<robot>/<session>/topics/`, and from then on `extract` uses that file when it exists. The full
-   recording stays in B2.
-6. `share` creates a presigned `get_object` link with `generate_presigned_url`.
+| Symptom | Fix |
+|---|---|
+| An upload is cut (network down, Ctrl+C, computer asleep): code 4 or 130 | The unfinished multipart upload is cancelled, so no partial object appears. Parts already being sent finish first, then the upload is cancelled. If B2 cannot be reached to cancel it, a warning says the upload is still open; uploading the same recording again cancels it. A manifest is written only when the command succeeds. |
+| A ranged read stalls or fails | It is tried up to 4 times with a growing wait, then gives up with code 4. Uploads and the `--verify` download have no retry of their own: run the command again. |
+| `B2 refused ... AccessDenied` | The key lacks a capability for this bucket (see Prerequisites). `InvalidAccessKeyId` or `SignatureDoesNotMatch` means the key id or key is wrong. `NoSuchBucket` can also mean the key cannot see the bucket. A key that cannot list still uploads, but without cancelling stale uploads. |
+| Cannot reach B2 | Check `B2_REGION` against the bucket's region, and your network. |
+| `archive` says the object size differs | The object in B2 is not what you uploaded, which happens when something else archived the same session at the same moment. Archive it again from one place. |
+| `query` finds a session but `extract` returns 0 messages | The index is at chunk granularity; see Scope. |
+| `unindexed` recording refused | Run `mcap recover` on the file first. |
+| The upload is very slow | Check for a VPN, and try `--workers 4` or more (up to 16); see [docs/benchmarks.md](docs/benchmarks.md). |
+| `workers must be between 1 and 16` | `--workers` takes a whole number from 1 to 16. |
 
-## When to use it
+## Tests
 
-- You keep whole recordings (for audit, replay or later labelling) and mostly want a few topics over a
-  few seconds, such as a lidar sweep before an incident or a CAN trace around a fault.
-- Recordings are MCAP files with a summary and chunk index, written with several topics interleaved.
-- You want to find the right session first, across many robots, without opening each recording.
+```bash
+make test
+```
 
-## When not to use it
+Offline tests always run. When `B2_*` is set (in `.env` or the environment), tests against your bucket run too. They
+write and list only under `create-sample/mcap-b2-robot-log-archive/<nonce>/`, with a new nonce per run, and
+remove exactly the keys (every version) that run wrote. `tests/test_config.py` fails if any module other than
+`config.py` builds an S3 client. Negative tests cover a corrupt chunk (`test_corrupt_chunk_is_detected_by_crc_validation`)
+and oversized records (`test_oversized_record_claims_are_refused`).
 
-- You read most of every recording: download it whole, or use a bulk transfer tool.
-- Your recordings are not MCAP, or are unindexed ROS 2 `.db3` bags; convert them first.
-- You need low-latency reads: each ranged GET is a network round trip, so reading many small chunks is
-  slower than one local read.
-- You need to update or query message contents: this indexes topics and time ranges, not messages.
+## Security
 
-## Limits
+- Credentials, bucket names, account and bucket ids, tokens and signed URLs never reach output, logs or
+  commits. `.env` and `.local/` are git-ignored.
+- A presigned link is a bearer credential: `share` writes it to a 0600 file and never prints it. Delete
+  the file when you are done.
+- Use a key limited to one bucket. The sample writes and deletes only what a command or a manifest names.
+- Chunk CRCs are validated on every read, and `RECORD_SIZE_LIMIT` caps the size of a record
+  (`recording.open_reader`).
+- Robot and session names are checked (`store.check_name`) so they cannot escape the key layout.
+- Dependencies are pinned with hashes in `requirements.txt`; do not install into the global Python.
 
-- Topic time ranges in the index are at chunk granularity, so a query can name a session whose topic has
-  no message inside the exact window. `extract` then reports zero messages.
-- The sample does not record on a robot, convert ROS 2 bags, draw a visualization, label or train.
-  Visualization tools that accept a URL can use the `share` link.
-- One `extract` holds its window's messages in memory; keep windows to seconds or a few minutes.
-- The synthetic recordings carry opaque camera and lidar bytes, not real images or point clouds.
-- Re-archiving a session replaces its recording and index. A topic file cut from the old recording
-  stays in B2 but is ignored (it records the SHA-256 of the recording it came from), so reads fall back
-  to the new recording until you `rechunk` again.
-- Index files are rewritten for a session each time you archive it; there is no catalog service and no
-  locking, so archive a given session from one place at a time.
-- B2 allows at most 10,000 parts per object. With the default 8 MiB part size the largest recording is
-  about 78 GiB, and the sample does not check this; pass a larger `--part-size` for bigger files.
-- Uploads send one part at a time and a file at or below the part size is read into memory whole. `--verify`
-  downloads the object again, which doubles the transfer.
-- For scale, see "Run on a real recording" above: a 923 MiB recording took about 96 minutes to upload on a
-  slow home uplink, while reading one second of one topic fetched 5.5 % of it.
-- Numbers printed by the demo describe that run only. Real robots, longer recordings and other regions
-  will give different times and fractions.
+## Pins
 
-## FAQ
+| Component | Pin |
+|---|---|
+| Python | 3.10 to 3.13 |
+| boto3 | `1.44.23` |
+| mcap | `1.7.0` |
+| pyarrow | `26.0.1` |
+| Dependency lock | `requirements.txt` and `requirements-dev.txt`, with hashes |
+| User agent | `b2ai-mcap-robot-log-archive` |
 
-**Does a topic read download the whole recording?** No. `extract` issues ranged GETs for the summary and
-for the chunks that overlap the window. The transfer report shows the exact bytes.
+## Licenses and disclaimer
 
-**Why did a re-chunked topic read so much less?** The original chunks mix camera, lidar, IMU and CAN, so
-reading IMU still fetches the camera and lidar data in the same chunks. The re-chunked file holds only
-that topic in small chunks.
+| Item | License | In this repo |
+|---|---|---|
+| Sample code | MIT ([LICENSE](LICENSE)) | yes |
+| [mcap](https://github.com/foxglove/mcap) Python library | MIT | installed from PyPI |
+| [pyarrow](https://arrow.apache.org/) and [boto3](https://github.com/boto/boto3) | Apache-2.0 | installed from PyPI |
+| Demo recordings | generated locally by `mcap_b2_archive/synth.py` | no third-party recording is included |
+| Labelbox robotics recording (optional) | CC BY 4.0, attribution to Labelbox Robotics | no, downloaded by you |
 
-**Where do my credentials go?** Into `.env` (gitignored) or the environment, under the `B2_*` names in
-`.env.example`. They are never printed. A presigned link is a bearer credential: `share` writes it to a
-0600 file and does not print it.
-
-**Can I use a public recording instead?** Yes: any indexed MCAP file works with `archive`. Check its
-license before you redistribute it.
-
-## License
-
-MIT, see [LICENSE](LICENSE).
-
-The [mcap](https://github.com/foxglove/mcap) Python library (MIT), [pyarrow](https://arrow.apache.org/)
-(Apache-2.0) and [boto3](https://github.com/boto/boto3) (Apache-2.0) are installed from PyPI. All demo
-recordings are generated locally by `mcap_b2_archive/synth.py`; no third-party recording is included.
+This is a Backblaze sample. It is not affiliated with, sponsored by, or endorsed by Labelbox or Foxglove.

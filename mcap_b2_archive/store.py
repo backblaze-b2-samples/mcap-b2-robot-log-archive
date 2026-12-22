@@ -4,7 +4,9 @@ import hashlib
 import io
 import re
 import sys
+import threading
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -14,6 +16,8 @@ from .errors import ConfigError, NotFoundError, StorageError
 
 MIN_PART = 5 * 1024 * 1024  # B2 minimum size of every part except the last
 DEFAULT_PART = 8 * 1024 * 1024
+DEFAULT_WORKERS = 4  # parts of one multipart upload sent at the same time
+MAX_WORKERS = 16
 FETCH_ATTEMPTS = 4  # tries per ranged read before giving up
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MAX_PRESIGN_SECONDS = 7 * 24 * 3600
@@ -181,10 +185,13 @@ class Store:
             pass
 
     def upload_file(self, key: str, path: Path, part_size: int = DEFAULT_PART, label: str = "upload",
-                    metadata: Optional[dict] = None) -> dict:
+                    metadata: Optional[dict] = None, workers: int = DEFAULT_WORKERS) -> dict:
         """put_object for small files, multipart upload for anything larger than one part.
 
-        Every object records its SHA-256 as metadata `sha256`, plus any extra `metadata` given."""
+        Every object records its SHA-256 as metadata `sha256`, plus any extra `metadata` given.
+        A multipart upload sends up to `workers` parts at once; only that many parts are held in memory."""
+        if not 1 <= workers <= MAX_WORKERS:
+            raise ConfigError(f"workers must be between 1 and {MAX_WORKERS}")
         metadata = {**(metadata or {}), "sha256": ""}
         size = path.stat().st_size
         sha = hashlib.sha256()
@@ -211,26 +218,8 @@ class Store:
             )["UploadId"]
         except (ClientError, BotoCoreError) as exc:
             raise _wrap(exc, "starting a multipart upload") from None
-        parts, done = [], 0
         try:
-            with path.open("rb") as fh:
-                number = 0
-                while True:
-                    data = fh.read(part_size)
-                    if not data:
-                        break
-                    number += 1
-                    base = done
-                    body = _ProgressBody(
-                        data, lambda sent, base=base, n=number: progress.update(base + sent, f"part {n}")
-                    )
-                    resp = self.client.upload_part(
-                        Bucket=self.bucket, Key=key, UploadId=upload_id, PartNumber=number, Body=body,
-                        ContentLength=len(data),
-                    )
-                    parts.append({"ETag": resp["ETag"], "PartNumber": number})
-                    done += len(data)
-                    progress.update(done, f"part {number} done", force=True)
+            parts = self._upload_parts(key, upload_id, path, part_size, size, progress, workers)
             self.client.complete_multipart_upload(
                 Bucket=self.bucket, Key=key, UploadId=upload_id, MultipartUpload={"Parts": parts}
             )
@@ -248,6 +237,54 @@ class Store:
             raise
         self.written.add(key)
         return {"key": key, "bytes": size, "sha256": digest, "parts": len(parts)}
+
+    def _upload_parts(self, key: str, upload_id: str, path: Path, part_size: int, size: int,
+                      progress: "Progress", workers: int) -> list[dict]:
+        """Send the parts of a multipart upload, up to `workers` at once, and return them in order.
+
+        The file is read in this thread, one part per free worker, so memory stays at about
+        workers x part_size. If one part fails, the parts not yet started are dropped and the running
+        ones finish before the error is raised, so the caller can cancel the upload cleanly."""
+        total = -(-size // part_size)
+        sent: dict[int, int] = {}  # part number -> bytes sent so far
+        finished = [0]
+        lock = threading.Lock()
+
+        def report(number: int, nbytes: int, done: bool = False) -> None:
+            with lock:  # Progress prints, so only one thread at a time
+                sent[number] = max(sent.get(number, 0), nbytes)
+                if done:
+                    finished[0] += 1
+                progress.update(sum(sent.values()), f"parts {finished[0]}/{total} done", force=done)
+
+        def send(number: int, data: bytes) -> dict:
+            body = _ProgressBody(data, lambda n: report(number, n))
+            resp = self.client.upload_part(Bucket=self.bucket, Key=key, UploadId=upload_id, PartNumber=number,
+                                           Body=body, ContentLength=len(data))
+            report(number, len(data), done=True)
+            return {"ETag": resp["ETag"], "PartNumber": number}
+
+        parts: list[dict] = []
+        pending: set = set()
+        number = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool, path.open("rb") as fh:
+            try:
+                while True:
+                    while len(pending) < workers:
+                        data = fh.read(part_size)
+                        if not data:
+                            break
+                        number += 1
+                        pending.add(pool.submit(send, number, data))
+                    if not pending:
+                        break
+                    finished_now, pending = wait(pending, return_when=FIRST_COMPLETED)
+                    parts += [f.result() for f in finished_now]
+            except BaseException:
+                for f in pending:
+                    f.cancel()
+                raise
+        return sorted(parts, key=lambda p: p["PartNumber"])
 
     def stored_meta(self, key: str) -> dict:
         try:
