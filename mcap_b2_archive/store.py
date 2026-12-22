@@ -175,11 +175,24 @@ class Store:
         try:
             return self.client.head_object(Bucket=self.bucket, Key=key)["ContentLength"]
         except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+            code = exc.response.get("Error", {}).get("Code")
+            if code in ("404", "NoSuchKey", "NotFound"):
+                return None
+            if code in ("403", "Forbidden") and self._is_missing(key):
                 return None
             raise self._head_refusal(exc, "a size check") from None
         except BotoCoreError as exc:
             raise _wrap(exc, "a size check", self.prefix) from None
+
+    def _is_missing(self, key: str) -> bool:
+        """B2 answers a HEAD for an object that does not exist with 403, not 404, when the application key
+        is limited to a prefix. A listing of exactly that key tells the two cases apart: if the listing works
+        and does not show the key, the object is missing; if it shows it, or is refused, the 403 is real."""
+        try:
+            resp = self.client.list_objects_v2(Bucket=self.bucket, Prefix=key, MaxKeys=1)
+        except (ClientError, BotoCoreError):
+            return False
+        return not any(o["Key"] == key for o in resp.get("Contents", []))
 
     def get_bytes(self, key: str) -> bytes:
         try:

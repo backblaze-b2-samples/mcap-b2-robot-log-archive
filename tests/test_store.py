@@ -125,6 +125,7 @@ def test_bodiless_403_on_head_with_a_wrong_key_reports_the_key_error(code):
 
 def test_bodiless_403_on_head_that_cannot_be_explained_names_both_causes():
     st = _bodiless_head()  # the listing works, so the probe gives no better code
+    st.client.objects["team/robots/logs/a/b/recording.mcap"] = b"x"  # the key exists: the 403 is not a missing object
     with pytest.raises(StorageError) as err:
         st.size_of("team/robots/logs/a/b/recording.mcap")
     text = str(err.value)
@@ -161,3 +162,19 @@ def test_key_prefix_is_everything_before_logs():
     assert key_prefix("p/q/logs/robot-a/s1/recording.mcap") == "p/q/"
     assert key_prefix("mylogs/logs/index/r/s.parquet") == "mylogs/"
     assert key_prefix("logs/robot-a/s1/recording.mcap") == ""
+
+
+def test_403_on_head_for_a_missing_key_is_not_found_when_the_listing_does_not_show_it():
+    """B2 answers a HEAD for a missing object with 403 when the key is limited to a prefix."""
+    st = _bodiless_head()  # every HEAD is a bodiless 403; the listing works
+    assert st.size_of("team/robots/logs/a/b/topics/missing.mcap") is None
+    st.client.objects["team/robots/logs/a/b/topics/missing.mcap.old"] = b"x"  # a longer key must not count
+    assert st.size_of("team/robots/logs/a/b/topics/missing.mcap") is None
+
+
+def test_403_on_head_stays_a_refusal_when_the_listing_is_refused_too():
+    from tests.conftest import _client_error
+    st = _bodiless_head(_client_error("AccessDenied", 403, "ListObjectsV2"))
+    with pytest.raises(StorageError) as err:
+        st.size_of("team/robots/logs/a/b/topics/missing.mcap")
+    assert "AccessDenied" in str(err.value)
