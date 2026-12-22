@@ -31,7 +31,7 @@ The optional last step of [docs/walkthrough.md](docs/walkthrough.md) and section
 
 | Item | License | Source |
 |---|---|---|
-| `data/bimanual/xarm6/place_clothing_into_basket/recording_0021.mcap` (923 MiB) | CC BY 4.0 | https://huggingface.co/datasets/Labelbox/robotics-datasets, revision `0960b924abcf0250ab0c47d4410c32caf5abfebe` |
+| `data/bimanual/xarm6/place_clothing_into_basket/recording_0021.mcap` (923 MiB) | CC BY 4.0 (allows commercial use with credit) | https://huggingface.co/datasets/Labelbox/robotics-datasets, revision `0960b924abcf0250ab0c47d4410c32caf5abfebe` |
 
 > Data: Labelbox Robotics. *LBX Robotics Datasets — Bimanual xArm Manipulation.* Hugging Face, 2026.
 > https://huggingface.co/datasets/Labelbox/robotics-datasets, licensed

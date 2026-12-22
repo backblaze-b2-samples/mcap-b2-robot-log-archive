@@ -62,9 +62,10 @@ Setup and permission errors are in [setup-b2.md](setup-b2.md#if-it-does-not-work
 |---|---|
 | An upload is cut (network down, Ctrl+C, computer asleep): exit code 4 or 130 | No partial upload is left; run the command again. Objects it finished stay, and `--manifest` lists them. |
 | A ranged read stalls or fails | It is tried up to 4 times with a growing wait, then gives up with exit code 4. Uploads and the `--verify` download have no retry of their own: run the command again. |
-| `archive` says the object size differs | Something else archived the same session at the same moment. Archive it again from one place. |
+| `archive` says the uploaded object's size or SHA-256 differs | Something else archived the same session at the same moment. Archive it again from one place. |
 | `query` finds a session but `extract` returns 0 messages | Index time ranges are at chunk granularity, so the topic may have no message inside the exact window. |
-| An `unindexed` recording is refused | The file has no summary or chunk index; run `mcap recover` on it first. |
+| `the recording has no summary or chunk index, so topics cannot be read selectively` (exit code 5) | The file was written without a summary or chunk index; re-index it first, for example with `mcap recover`. |
+| `cannot read the MCAP summary (the file is truncated or corrupt)` (exit code 5) | The file was cut off (a recording that did not finish) or is damaged; recover it, for example with `mcap recover`, or archive a complete copy. |
 | The upload is very slow | Check for a VPN, and try more `--workers` (up to 16); see [benchmarks.md](benchmarks.md). |
 
 ## Security
@@ -77,4 +78,7 @@ Setup and permission errors are in [setup-b2.md](setup-b2.md#if-it-does-not-work
 - Chunk CRCs are validated on every read, and `RECORD_SIZE_LIMIT` caps the size of a record
   (`recording.open_reader`). Robot and session names are checked (`store.check_name`) so they
   cannot escape the key layout.
-- Dependencies are pinned with hashes in `requirements.txt` and `requirements-dev.txt`.
+- `make setup` installs dependencies pinned with hashes from `requirements.txt` and
+  `requirements-dev.txt`. `uv tool install` and `uv run` pin the four direct dependencies
+  (`pyproject.toml`) to the same versions, without hashes, and resolve the others to their
+  latest compatible versions.
