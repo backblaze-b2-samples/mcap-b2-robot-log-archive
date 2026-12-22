@@ -83,12 +83,14 @@ From a clone, `make setup` creates `.venv`, then:
 
 ```bash
 make test-offline   # no B2 credentials needed
-make test           # also runs the tests against real B2 when B2_* is set
+MCAP_ARCHIVE_TEST_PREFIX="${B2_SAMPLE_ROOT}tests/" make test   # also runs the tests against real B2
 ```
 
-The tests against B2 write under a fresh `mcap-b2-robot-log-archive/tests-<time>-<hex>/` prefix
-and delete exactly the objects they wrote. Set `MCAP_ARCHIVE_TEST_PREFIX` to use your own prefix
-(for example `"${B2_SAMPLE_ROOT}tests/"` with a key limited to `B2_SAMPLE_ROOT`).
+The tests against B2 write under `MCAP_ARCHIVE_TEST_PREFIX` and delete exactly the objects they
+wrote. With the key from [docs/setup-b2.md](docs/setup-b2.md), which only works under
+`$B2_SAMPLE_ROOT`, you must set it as above: without it the tests use a prefix outside the key's
+and fail with `AccessDenied` or `B2 closed the connection`. A key for the whole bucket needs no
+setting.
 
 ## When to use it
 
