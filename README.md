@@ -77,21 +77,6 @@ else:
 b2-mcap-archive cleanup --manifest walkthrough.json
 ```
 
-## Tests
-
-From a clone, `make setup` creates `.venv`, then:
-
-```bash
-make test-offline   # no B2 credentials needed
-MCAP_ARCHIVE_TEST_PREFIX="${B2_SAMPLE_ROOT}tests/" make test   # also runs the tests against real B2
-```
-
-The tests against B2 write under `MCAP_ARCHIVE_TEST_PREFIX` and delete exactly the objects they
-wrote. With the key from [docs/setup-b2.md](docs/setup-b2.md), which only works under
-`$B2_SAMPLE_ROOT`, you must set it as above: without it the tests use a prefix outside the key's
-and fail with `AccessDenied` or `B2 closed the connection`. A key for the whole bucket needs no
-setting.
-
 ## When to use it
 
 - You keep whole recordings, for audit, replay or later labelling, and mostly read a few topics
@@ -150,8 +135,8 @@ recordings need a summary and chunk index, the default for the `mcap` writers.
 ## Docs and license
 
 - [docs/walkthrough.md](docs/walkthrough.md): the workflow step by step on the example recordings.
-- [docs/commands.md](docs/commands.md): every command and option, other ways to install, and the
-  exit codes.
+- [docs/commands.md](docs/commands.md): every command and option, other ways to install, the
+  exit codes, and how to run the tests.
 - [docs/setup-b2.md](docs/setup-b2.md): the bucket and key, and what to do when it does not work.
 - [docs/architecture.md](docs/architecture.md): key layout, how each command works, and failure
   modes.
