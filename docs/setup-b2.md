@@ -1,12 +1,12 @@
 # Set up Backblaze B2
 
 This sample needs one private bucket and one application key limited to a prefix of that
-bucket. Four steps, about ten minutes:
+bucket. Three steps, about ten minutes; then continue with the
+[Quick start in the README](../README.md#quick-start), which runs the demo:
 
 1. [Choose the prefix](#1-choose-the-prefix)
 2. [Create the bucket and the key](#2-create-the-bucket-and-the-key), in the web console or with the B2 CLI
 3. [Fill in `.env`](#3-fill-in-env)
-4. [Check that it works](#4-check-that-it-works)
 
 Backblaze's generic docs: [Create and Manage Buckets](https://www.backblaze.com/docs/cloud-storage-create-and-manage-buckets),
 [Create and Manage App Keys](https://www.backblaze.com/docs/cloud-storage-create-and-manage-app-keys)
@@ -106,20 +106,6 @@ Copy `.env.example` to `.env`, in the folder where you run the sample's commands
 | `B2_BUCKET_NAME` | `<bucket>` |
 | `B2_REGION` | the part of the bucket's Endpoint between `s3.` and `.backblazeb2.com`, for example `us-west-004` |
 | `B2_PUBLIC_URL_BASE` | not used by this sample; leave it as it is |
-
-## 4. Check that it works
-
-With `B2_SAMPLE_ROOT` exported and the sample installed (see the README), run the demo. It
-generates synthetic recordings, archives, queries and extracts them, and deletes what it
-wrote. `--duration 10` keeps it small (about 11 MiB for the largest recording):
-
-```bash
-b2-mcap-archive --prefix "$B2_SAMPLE_ROOT" demo --duration 10
-```
-
-It ends with `demo OK`. If the prefix already holds an archive, the demo refuses; use
-`--prefix "${B2_SAMPLE_ROOT}demo/"` instead. If anything fails,
-see [If it does not work](#if-it-does-not-work).
 
 ## What the key allows
 
