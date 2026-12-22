@@ -1,5 +1,6 @@
-# Python 3.10-3.13 (pyarrow publishes wheels for these). Override with: make setup PYTHON=python3.13
-PYTHON ?= python3
+# Python 3.10-3.13 (pyarrow publishes wheels for these): the newest one on PATH, else python3.
+# Override with: make setup PYTHON=/path/to/python3.12
+PYTHON ?= $(firstword $(foreach v,3.13 3.12 3.11 3.10,$(shell command -v python$(v) 2>/dev/null)) python3)
 VENV := .venv
 RUN := $(VENV)/bin/python
 

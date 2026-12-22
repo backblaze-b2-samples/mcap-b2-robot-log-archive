@@ -1,4 +1,4 @@
-"""Command line: generate, archive, query, extract, rechunk, share, cleanup and demo."""
+"""Archive MCAP robot recordings in Backblaze B2, find sessions by topic and time, and read one topic with ranged GETs."""
 
 import argparse
 import json
