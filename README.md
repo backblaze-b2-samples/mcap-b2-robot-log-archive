@@ -161,14 +161,24 @@ topic file after `rechunk` fetches far less.
 
 ## Architecture
 
-```text
- local MCAP --archive--> B2: logs/<robot>/<session>/recording.mcap        (multipart, up to --workers parts at once)
-                    \--> B2: logs/index/<robot>/<session>.parquet          (topics, counts, time ranges)
-
- query    --> reads the Parquet files only
- extract  --> chunk index --> ranged GETs of the chunks in the window --> messages
- rechunk  --> B2: logs/<robot>/<session>/topics/<topic>-<hash>.mcap       (one topic, 16 KiB chunks)
+```mermaid
+flowchart LR
+  L["Local MCAP"] -->|"archive: multipart, up to --workers parts at once"| R[("B2: recording.mcap")]
+  L -->|"archive"| I[("B2: Parquet index")]
+  Q["query"] -->|"reads only"| I
+  E["extract"] -->|"chunk index, then ranged GETs"| R
+  E -.->|"uses it when it exists"| T[("B2: topic file")]
+  R -->|"read once"| C["rechunk"]
+  C -->|"writes one topic alone"| T
 ```
+
+Keys in B2, after the optional `--root` prefix:
+
+| Object | Key |
+|---|---|
+| Recording | `logs/<robot>/<session>/recording.mcap` |
+| Index (topics, counts, time ranges) | `logs/index/<robot>/<session>.parquet` |
+| Re-chunked topic (16 KiB chunks) | `logs/<robot>/<session>/topics/<topic>-<hash>.mcap` |
 
 1. `archive` hashes the file, then uploads it to `logs/<robot>/<session>/recording.mcap` with
    `create_multipart_upload`, `upload_part` and `complete_multipart_upload` (a single `put_object` for
