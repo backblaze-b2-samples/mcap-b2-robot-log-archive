@@ -97,6 +97,10 @@ class FakeS3:
         return {"Uploads": [{"Key": u["key"], "UploadId": uid} for uid, u in self.uploads.items()
                             if u["key"].startswith(Prefix)]}
 
+    def list_objects_v2(self, Bucket, Prefix, MaxKeys=1000):
+        keys = [k for k in sorted(self.objects) if k.startswith(Prefix)][:MaxKeys]
+        return {"Contents": [{"Key": k} for k in keys], "KeyCount": len(keys)}
+
     def get_paginator(self, name):
         outer = self
 

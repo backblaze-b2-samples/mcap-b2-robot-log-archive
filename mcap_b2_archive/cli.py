@@ -303,5 +303,5 @@ def main(argv=None) -> int:
             print("interrupted; an unfinished upload could not be cancelled and is still open in B2: "
                   "uploading the same recording again cancels it", file=sys.stderr)
         else:
-            print("interrupted; nothing partial was left in B2 and the archive is still usable", file=sys.stderr)
+            print("interrupted; no partial upload was left in B2 and the archive is still usable", file=sys.stderr)
         return 130

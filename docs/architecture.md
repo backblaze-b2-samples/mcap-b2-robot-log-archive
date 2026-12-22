@@ -60,7 +60,7 @@ Setup and permission errors are in [setup-b2.md](setup-b2.md#if-it-does-not-work
 
 | Symptom | What to do |
 |---|---|
-| An upload is cut (network down, Ctrl+C, computer asleep): exit code 4 or 130 | Nothing partial is left; run the command again. No manifest is written for a failed command. |
+| An upload is cut (network down, Ctrl+C, computer asleep): exit code 4 or 130 | No partial upload is left; run the command again. Objects it finished stay, and `--manifest` lists them. |
 | A ranged read stalls or fails | It is tried up to 4 times with a growing wait, then gives up with exit code 4. Uploads and the `--verify` download have no retry of their own: run the command again. |
 | `archive` says the object size differs | Something else archived the same session at the same moment. Archive it again from one place. |
 | `query` finds a session but `extract` returns 0 messages | Index time ranges are at chunk granularity, so the topic may have no message inside the exact window. |

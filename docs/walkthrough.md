@@ -131,9 +131,9 @@ b2-mcap-archive --prefix "$B2_SAMPLE_ROOT" extract --robot robot-a --session ses
   recording stays.
 - The second report's `source` is `topic-file`, with the same 100 messages, 2 chunks needed,
   and fewer ranged GETs and far fewer bytes fetched than in step 4.
-- The share of the object in `bytes fetched` can pass 100% here: each read fetches at least
-  64 KiB ahead, which is more than this tiny topic file. The bytes, not the share, are what to
-  compare.
+- The share of the object in `bytes fetched` can pass 100% here: each read fetches 64 KiB
+  ahead, and on a topic file this small those read-ahead blocks overlap. The bytes, not the
+  share, are what to compare.
 
 **On disk:**
 

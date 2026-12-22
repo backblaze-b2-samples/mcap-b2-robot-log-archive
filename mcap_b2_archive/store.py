@@ -110,8 +110,13 @@ def _wrap(exc: Exception, what: str, prefix: str = "") -> StorageError:
         code = exc.response.get("Error", {}).get("Code", "Unknown")
         status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", "?")
         if code in ("403", "Forbidden"):
-            # A HEAD response has no body, so botocore reports a refusal as plain "403".
+            # A HEAD response has no body, so the refusal has no code. Store._head_refusal asks B2
+            # for the real one; if that is not possible, say both likely causes.
             code = "AccessDenied"
+            hint = (f"either the application key does not allow this under "
+                    f"{f'prefix {prefix!r}' if prefix else 'the bucket root (no --prefix)'} (keys work only "
+                    f"for the prefix they were created for), or the key id or key is wrong. See {SETUP_HELP}")
+            return StorageError(f"B2 refused {what}: {code} (HTTP {status}); {hint}")
         where = f"prefix '{prefix}'" if prefix else "the bucket root (no --prefix)"
         hint = {
             "AccessDenied": f"the application key does not allow this under {where}; keys work only for "
@@ -121,6 +126,10 @@ def _wrap(exc: Exception, what: str, prefix: str = "") -> StorageError:
             "NoSuchBucket": f"the bucket does not exist or the key cannot see it. See {SETUP_HELP}",
         }.get(code, "see the B2 error code")
         return StorageError(f"B2 refused {what}: {code} (HTTP {status}); {hint}")
+    if type(exc).__name__ == "ConnectionClosedError":
+        # B2 closes the connection on an upload signed with an unknown key id.
+        return StorageError(f"B2 closed the connection while {what}: check the network, B2_REGION, "
+                            f"and the application key id and key. See {SETUP_HELP}")
     return StorageError(f"could not reach B2 while {what}: {type(exc).__name__}")
 
 
@@ -168,7 +177,7 @@ class Store:
         except ClientError as exc:
             if exc.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
                 return None
-            raise _wrap(exc, "a size check", self.prefix) from None
+            raise self._head_refusal(exc, "a size check") from None
         except BotoCoreError as exc:
             raise _wrap(exc, "a size check", self.prefix) from None
 
@@ -308,8 +317,22 @@ class Store:
     def stored_meta(self, key: str) -> dict:
         try:
             return self.client.head_object(Bucket=self.bucket, Key=key).get("Metadata", {})
-        except (ClientError, BotoCoreError) as exc:
+        except ClientError as exc:
+            raise self._head_refusal(exc, "a metadata check") from None
+        except BotoCoreError as exc:
             raise _wrap(exc, "a metadata check", self.prefix) from None
+
+    def _head_refusal(self, exc: ClientError, what: str) -> StorageError:
+        """A refused HEAD carries no error code: a wrong key and a prefix the key does not cover
+        both come back as a bare 403. One small listing under the prefix returns the real code."""
+        if exc.response.get("Error", {}).get("Code") in ("403", "Forbidden"):
+            try:
+                self.client.list_objects_v2(Bucket=self.bucket, Prefix=self.prefix, MaxKeys=1)
+            except ClientError as probe:
+                return _wrap(probe, what, self.prefix)
+            except BotoCoreError:
+                pass
+        return _wrap(exc, what, self.prefix)
 
     def stored_sha256(self, key: str) -> Optional[str]:
         return self.stored_meta(key).get("sha256")

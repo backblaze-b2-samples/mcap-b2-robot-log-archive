@@ -408,3 +408,31 @@ def test_archive_dir_without_workers_uses_the_default(recordings, tmp_path):
     shutil.copy(recordings["small"], dest / "recording.mcap")
     st = Store(FakeS3(), "fake-bucket", "fake-prefix/no-workers/")
     cli.cmd_archive_dir(argparse.Namespace(dir=str(tmp_path), part_size=MIN_PART, verify=True), st)
+
+
+def test_manifest_lists_finished_objects_when_a_later_upload_fails(recordings, tmp_path, monkeypatch):
+    """A command that fails part way still records what it finished, so cleanup can remove it."""
+    import json
+    import shutil
+
+    from mcap_b2_archive import cli
+    from tests.conftest import _client_error
+    for robot in ("robot-a", "robot-b"):
+        dest = tmp_path / "rec" / robot / "session-01"
+        dest.mkdir(parents=True)
+        shutil.copy(recordings["small"], dest / "recording.mcap")
+
+    class FailsOnRobotB(FakeS3):
+        def put_object(self, Bucket, Key, Body, Metadata=None, **kw):
+            if "/robot-b/" in Key:
+                raise _client_error("InternalError", 500, "PutObject")
+            return super().put_object(Bucket, Key, Body, Metadata, **kw)
+
+    st = Store(FailsOnRobotB(), "fake-bucket", "fake-prefix/manifest/")
+    monkeypatch.setattr(cli, "build_store", lambda args: st)
+    manifest = tmp_path / "m.json"
+    code = cli.main(["archive-dir", str(tmp_path / "rec"), "--manifest", str(manifest)])
+    assert code == 4
+    keys = json.loads(manifest.read_text())["keys"]
+    assert keys and all("/robot-a/" in k for k in keys)
+    assert sorted(keys) == sorted(st.written)

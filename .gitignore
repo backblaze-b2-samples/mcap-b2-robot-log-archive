@@ -1,5 +1,6 @@
 .env
 .local/
+uv.lock
 .venv/
 __pycache__/
 *.pyc

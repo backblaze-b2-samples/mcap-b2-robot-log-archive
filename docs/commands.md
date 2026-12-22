@@ -62,8 +62,8 @@ What the options mean:
 - `--verify` downloads the uploaded object again and compares its SHA-256 with the local file,
   which doubles the transfer.
 - `--manifest FILE` adds every key the command wrote to `FILE` (it merges with an existing
-  manifest), so `cleanup --manifest FILE` can delete exactly those objects later. A manifest is
-  written only when the command succeeds.
+  manifest), so `cleanup --manifest FILE` can delete exactly those objects later. It is written
+  also when the command fails or is interrupted, listing the objects it finished.
 - `--workers N` holds about N parts in memory. More workers help only while your uplink has
   room; [benchmarks.md](benchmarks.md) has measured examples.
 
