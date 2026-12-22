@@ -1,25 +1,127 @@
 # Set up Backblaze B2
 
-This sample needs one private bucket and the application key below. Backblaze's docs cover
-the generic steps: [Create and Manage Buckets](https://www.backblaze.com/docs/cloud-storage-create-and-manage-buckets),
+This sample needs one private bucket and one application key limited to a prefix of that
+bucket. Four steps, about ten minutes:
+
+1. [Choose the prefix](#1-choose-the-prefix)
+2. [Create the bucket and the key](#2-create-the-bucket-and-the-key), in the web console or with the B2 CLI
+3. [Fill in `.env`](#3-fill-in-env)
+4. [Check that it works](#4-check-that-it-works)
+
+Backblaze's generic docs: [Create and Manage Buckets](https://www.backblaze.com/docs/cloud-storage-create-and-manage-buckets),
 [Create and Manage App Keys](https://www.backblaze.com/docs/cloud-storage-create-and-manage-app-keys)
 and [Install the B2 Command-Line Tool](https://www.backblaze.com/docs/cloud-storage-command-line-tools).
 
-Set the root prefix for this sample's objects before creating the key, and export it again in
-each new terminal:
+## 1. Choose the prefix
+
+Every object the sample writes goes under one prefix, and the key will be limited to it.
+Export it now, and again in each new terminal:
 
 ```bash
 export B2_SAMPLE_ROOT=mcap-b2-robot-log-archive/my-first-run/
 ```
 
-**Keys work only for the root prefix they were created for.** If you change `B2_SAMPLE_ROOT`,
-B2 refuses the sample's requests with `AccessDenied`: create a new key for the new value. Every
-command in the docs passes `--prefix "$B2_SAMPLE_ROOT"`; without `--prefix`, the sample writes
-under `mcap-b2-robot-log-archive/`, which this key does not cover.
+- **A key works only for the prefix it was created for.** If you change `B2_SAMPLE_ROOT`,
+  B2 refuses the sample's requests with `AccessDenied`: create a new key for the new value.
+- Every command in the docs passes `--prefix "$B2_SAMPLE_ROOT"`. Without `--prefix`, the sample
+  writes under `mcap-b2-robot-log-archive/`, which this key does not cover.
+- If `B2_SAMPLE_ROOT` is not exported in the terminal, `--prefix "$B2_SAMPLE_ROOT"` becomes
+  `--prefix ""`, the bucket root: a limited key refuses it, and a broad key would write there.
+  Check with `echo "$B2_SAMPLE_ROOT"`.
 
-Below, `<bucket>` is your bucket name.
+## 2. Create the bucket and the key
 
-## Keys
+Pick one option. In both, `<bucket>` is the name you give your bucket; bucket names are
+unique across all of B2.
+
+### Option A: web console (no CLI, no master key)
+
+1. Create the bucket as **Private** (B2 Cloud Storage, Buckets, Create a Bucket).
+2. Open Application Keys, click Add a New Application Key and fill in:
+
+| Field | Value |
+|---|---|
+| App key name | `mcap-b2-robot-log-archive` |
+| Allow Access to Bucket(s) | `<bucket>` |
+| Allow List All Bucket Names | off |
+| Access type | Read and Write |
+| File name prefix | your `B2_SAMPLE_ROOT` value, `mcap-b2-robot-log-archive/my-first-run/` |
+| Duration (seconds) | optional: the key expires after it |
+
+3. Click Create New Key and copy the key ID and the secret right away: the console shows the
+   secret only once.
+
+Backblaze's docs do not say which capabilities each access type grants. Read and Write is
+enough for the sample, but it can grant more than the four capabilities in
+[What the key allows](#what-the-key-allows). To get exactly those, use Option B.
+
+### Option B: B2 CLI
+
+[Install the B2 CLI](https://www.backblaze.com/docs/cloud-storage-command-line-tools) first.
+
+**Run these in a terminal where `B2_APPLICATION_KEY_ID` and `B2_APPLICATION_KEY` are unset**
+(a new terminal, not one that loaded this sample's `.env`). The `b2` CLI reads the same
+variables and would silently act with the sample's narrow key, failing with `unauthorized`.
+
+1. Authorize the CLI with your master application key, once, for this setup only. In the web
+   console, under Application Keys, the Master Application Key section has the Generate New
+   Master Application Key button; the console shows the key only when it is generated.
+   **Generating a new master key invalidates the previous one**, so anything still using the old
+   one stops working. The command prompts for the key ID and key, which keeps them out of
+   shell history:
+
+   ```bash
+   b2 account authorize
+   ```
+
+2. Create the bucket, once:
+
+   ```bash
+   b2 bucket create <bucket> allPrivate
+   ```
+
+3. Create the key, limited to your bucket and your `B2_SAMPLE_ROOT`. It prints the key ID and
+   the secret, shown only once: copy both right away.
+
+   ```bash
+   b2 key create --bucket <bucket> --name-prefix "${B2_SAMPLE_ROOT}" mcap-b2-robot-log-archive listFiles,readFiles,writeFiles,deleteFiles
+   ```
+
+4. Remove the cached master authorization from this machine:
+
+   ```bash
+   b2 account clear
+   ```
+
+`b2 key list --long` shows each key's bucket, prefix and capabilities; use it to check a key
+made in the web console too.
+
+## 3. Fill in `.env`
+
+Copy `.env.example` to `.env`, in the folder where you run the sample's commands, and set:
+
+| Variable | Value |
+|---|---|
+| `B2_APPLICATION_KEY_ID`, `B2_APPLICATION_KEY` | the key ID and secret from step 2 |
+| `B2_BUCKET_NAME` | `<bucket>` |
+| `B2_REGION` | the part of the bucket's Endpoint between `s3.` and `.backblazeb2.com`, for example `us-west-004` |
+| `B2_PUBLIC_URL_BASE` | not used by this sample; leave it as it is |
+
+## 4. Check that it works
+
+With `B2_SAMPLE_ROOT` exported and the sample installed (see the README), run the demo. It
+generates synthetic recordings, archives, queries and extracts them, and deletes what it
+wrote. `--duration 10` keeps it small (about 11 MiB for the largest recording):
+
+```bash
+b2-mcap-archive --prefix "$B2_SAMPLE_ROOT" demo --duration 10
+```
+
+It ends with `demo OK`. If the prefix already holds an archive, the demo refuses; use
+`--prefix "${B2_SAMPLE_ROOT}demo/"` instead. If anything fails,
+see [If it does not work](#if-it-does-not-work).
+
+## What the key allows
 
 | Variables | Capabilities | File name prefix | Used for |
 |---|---|---|---|
@@ -37,72 +139,6 @@ The code needs each of these, and nothing more:
 - `deleteFiles`: `delete_object` with a version id (`cleanup`, and the demo's own cleanup).
 
 The sample never lists buckets and never changes bucket settings, lifecycle rules, CORS or keys.
-
-Copy `.env.example` to `.env` and set the row's variables to the key ID and secret, plus
-`B2_BUCKET_NAME` and `B2_REGION` (the part of the bucket's Endpoint between `s3.` and
-`.backblazeb2.com`, for example `us-west-004`). `B2_PUBLIC_URL_BASE` is not used by this sample.
-
-## Web console
-
-Create the bucket as **Private**. Then open Application Keys, click Add a New Application Key
-and fill in:
-
-### mcap-b2-robot-log-archive
-
-| Field | Value |
-|---|---|
-| App key name | `mcap-b2-robot-log-archive` |
-| Allow Access to Bucket(s) | `<bucket>` |
-| Allow List All Bucket Names | off |
-| Access type | Read and Write |
-| File name prefix | your `B2_SAMPLE_ROOT` value, `mcap-b2-robot-log-archive/my-first-run/` |
-| Duration (seconds) | optional: the key expires after it |
-
-Click Create New Key and copy the key ID and the secret right away: the console shows the
-secret only once.
-
-Backblaze's docs do not say which capabilities each access type grants. Read and Write is
-enough for the sample, but it can grant more than the four capabilities in the table, so to
-get exactly those, create the key with the CLI below. Check a console-made key with
-`b2 key list --long` and recreate with the CLI any key that does not match the table.
-
-## B2 CLI
-
-Authorize the CLI with your master application key, once, for this setup only; the sample
-itself uses only the key above. In the web console, under B2 Cloud Storage, click Application
-Keys: the Master Application Key section has the Generate New Master Application Key button.
-The console shows the master key only when it is generated, so use the key ID and key you
-saved. **Generating a new master key invalidates the previous one**, so anything still using
-the old one stops working.
-
-Run these where `B2_APPLICATION_KEY_ID` and `B2_APPLICATION_KEY` are unset (a new terminal,
-not one that loaded this sample's `.env`): the `b2` CLI reads the same variables and would
-silently act with the sample's narrow key.
-
-`b2 account authorize` prompts for the key ID and key, which keeps them out of shell history:
-
-```bash
-b2 account authorize
-```
-
-Create the bucket, once:
-
-```bash
-b2 bucket create <bucket> allPrivate
-```
-
-Then create the key. The command prints the key ID and the secret, shown only once: copy
-both into `.env` right away.
-
-The one key the sample uses, limited to your bucket and your `B2_SAMPLE_ROOT`:
-
-```bash
-b2 key create --bucket <bucket> --name-prefix "${B2_SAMPLE_ROOT}" mcap-b2-robot-log-archive listFiles,readFiles,writeFiles,deleteFiles
-```
-
-`b2 key list --long` shows each key's bucket, prefix and capabilities. When setup is done,
-`b2 account clear` removes the cached authorization, so the master key is no longer stored on
-this machine.
 
 ## If it does not work
 
