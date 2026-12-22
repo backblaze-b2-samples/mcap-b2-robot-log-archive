@@ -77,6 +77,19 @@ else:
 b2-mcap-archive cleanup --manifest walkthrough.json
 ```
 
+## Tests
+
+From a clone, `make setup` creates `.venv`, then:
+
+```bash
+make test-offline   # no B2 credentials needed
+make test           # also runs the tests against real B2 when B2_* is set
+```
+
+The tests against B2 write under a fresh `mcap-b2-robot-log-archive/tests-<time>-<hex>/` prefix
+and delete exactly the objects they wrote. Set `MCAP_ARCHIVE_TEST_PREFIX` to use your own prefix
+(for example `"${B2_SAMPLE_ROOT}tests/"` with a key limited to `B2_SAMPLE_ROOT`).
+
 ## When to use it
 
 - You keep whole recordings, for audit, replay or later labelling, and mostly read a few topics
