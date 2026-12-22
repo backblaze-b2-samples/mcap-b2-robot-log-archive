@@ -109,6 +109,9 @@ def _wrap(exc: Exception, what: str, prefix: str = "") -> StorageError:
     if isinstance(exc, ClientError):
         code = exc.response.get("Error", {}).get("Code", "Unknown")
         status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", "?")
+        if code in ("403", "Forbidden"):
+            # A HEAD response has no body, so botocore reports a refusal as plain "403".
+            code = "AccessDenied"
         where = f"prefix '{prefix}'" if prefix else "the bucket root (no --prefix)"
         hint = {
             "AccessDenied": f"the application key does not allow this under {where}; keys work only for "

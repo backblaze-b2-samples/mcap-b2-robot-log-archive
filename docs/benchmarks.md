@@ -83,7 +83,9 @@ b2-mcap-archive --prefix "$B2_SAMPLE_ROOT" archive-dir /tmp/mcap-big --workers 4
   Compare byte counts, not single read times.
 - The `rechunk` report adds about 8 MiB to the size of the recording it read, also seen on the real recording (930.94 MiB read
   of 922.87 MiB) and in the demo (52.67 MiB of 44.66 MiB). An earlier demo log, from before this branch, reported 44.62 MiB for
-  the same recording, so the excess is not constant across runs. The cause was not checked.
+  the same recording. The excess is one re-read block: `rechunk` reads with an 8 MiB
+  read-ahead (`ops.REWRITE_READAHEAD`), the block it fetches at the start of the file for the header is replaced by the
+  summary read at the end, and the sequential read then fetches the start again.
 - Both `query` answers come from the Parquet index alone and open no recording.
 
 ## 4. The demo
@@ -135,7 +137,7 @@ demo OK
 
 The byte counts (1.47 MiB and 0.13 MiB, 13 and 4 GETs) are the ones a given recording size should reproduce; the times are
 this connection's. The `rechunk` line reports 52.67 MiB read for a 44.66 MiB recording, about 8 MiB more than the object, the
-same excess as in sections 2 and 3.
+same excess as in sections 2 and 3: the first 8 MiB read-ahead block, fetched twice.
 
 ## Reproduce
 

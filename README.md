@@ -88,7 +88,9 @@ b2-mcap-archive cleanup --manifest walkthrough.json
 Another approach fits better when you read most of every recording (download it whole), when
 your logs are not MCAP or are unindexed ROS 2 `.db3` bags (convert them first), when you need
 low-latency reads (each ranged GET is a network round trip), or when you need to query message
-contents: this indexes topics and time ranges, not messages.
+contents: this indexes topics and time ranges, not messages. To offload whole ROS 2 recordings
+from a robot to B2 as they finish, see
+[rosbag2-cloud-offload](https://github.com/backblaze-b2-samples/rosbag2-cloud-offload).
 
 ## Limits
 
@@ -108,7 +110,7 @@ contents: this indexes topics and time ranges, not messages.
 ## FAQ
 
 **What do I need to run it?**
-Python 3.10 to 3.13 (pyarrow publishes wheels for these), uv, a B2 bucket and one application
+Python 3.11 to 3.13 (pyarrow publishes wheels for these), uv, a B2 bucket and one application
 key with `listFiles`, `readFiles`, `writeFiles` and `deleteFiles` for your prefix. No GPU.
 
 **What does it store in B2, and how do I delete it?**

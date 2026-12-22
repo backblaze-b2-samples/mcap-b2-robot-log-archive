@@ -12,7 +12,7 @@ writes B2 passes the same `--prefix "$B2_SAMPLE_ROOT"`, the prefix your key was 
 ## 1. Set up
 
 `make install` installs the `b2-mcap-archive` command from your clone with
-[uv](https://docs.astral.sh/uv/) (on Python 3.10 to 3.13), so it runs from any folder. The
+[uv](https://docs.astral.sh/uv/) (on Python 3.11 to 3.13), so it runs from any folder. The
 command reads the `B2_*` variables from the environment or from a `.env` in the current folder.
 Create the bucket and key first, and keep `B2_SAMPLE_ROOT` exported:
 [setup-b2.md](setup-b2.md).

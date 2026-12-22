@@ -84,6 +84,21 @@ def test_access_denied_names_the_refused_prefix_and_the_setup_guide():
     assert "secret-bucket-name" not in text and "recording.mcap" not in text
 
 
+def test_bodiless_403_on_head_is_reported_as_access_denied():
+    # Real B2 answers a HEAD outside the key's prefix with 403 and no body; botocore's code is "403".
+    class Denied(FakeS3):
+        def head_object(self, Bucket, Key):
+            from tests.conftest import _client_error
+            raise _client_error("403", 403, "HeadObject")
+
+    with pytest.raises(StorageError) as err:
+        Store(Denied(), "secret-bucket-name", "team/robots/").size_of("team/robots/logs/a/b/recording.mcap")
+    text = str(err.value)
+    assert "AccessDenied" in text and "'team/robots/'" in text
+    assert "docs/setup-b2.md#if-it-does-not-work" in text
+    assert "secret-bucket-name" not in text
+
+
 def test_access_denied_on_cleanup_names_the_prefix_of_the_refused_key():
     class Denied(FakeS3):
         def list_object_versions(self, Bucket, Prefix):

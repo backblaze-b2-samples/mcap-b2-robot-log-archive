@@ -23,7 +23,7 @@ cleans up by manifest.
 
 ## Commands
 
-Python 3.10 to 3.13 (pyarrow publishes wheels for these): `make setup` uses the newest of them on
+Python 3.11 to 3.13 (pyarrow publishes wheels for these): `make setup` uses the newest of them on
 PATH; `make setup PYTHON=<path to python>` picks another.
 
 | Purpose | Command | Needs B2 credentials |

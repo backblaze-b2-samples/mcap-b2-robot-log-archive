@@ -7,7 +7,7 @@ name = "mcap-b2-robot-log-archive"
 version = "0.1.0"
 description = "Archive MCAP robot recordings on Backblaze B2, index topics in Parquet and read one topic with ranged GETs"
 readme = "README.md"
-requires-python = ">=3.10,<3.14"
+requires-python = ">=3.11,<3.14"
 license = "MIT"
 # The same versions as requirements.txt, which also pins every transitive dependency with hashes.
 dependencies = [

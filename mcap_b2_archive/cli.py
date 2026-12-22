@@ -288,9 +288,12 @@ def main(argv=None) -> int:
     store = None
     try:
         store = build_store(args) if args.needs_b2 else None
-        args.fn(args, store)
-        if store is not None and args.cmd != "cleanup":
-            save_manifest(store, getattr(args, "manifest", None))
+        try:
+            args.fn(args, store)
+        finally:
+            # Also on an error or Ctrl-C: objects finished before it stay listed for cleanup.
+            if store is not None and args.cmd != "cleanup":
+                save_manifest(store, getattr(args, "manifest", None))
         return 0
     except ArchiveError as exc:
         print(f"error[{type(exc).__name__}]: {exc}", file=sys.stderr)
