@@ -1,7 +1,7 @@
 import pytest
 
 from mcap_b2_archive.errors import ConfigError, StorageError
-from mcap_b2_archive.store import RangedObject, Store, check_name, topic_file_name
+from mcap_b2_archive.store import RangedObject, Store, check_name, key_prefix, topic_file_name
 from tests.conftest import FakeS3
 
 
@@ -68,3 +68,96 @@ def test_storage_errors_do_not_echo_credentials():
         Store(Denied(), "secret-bucket-name").size_of("secret/key")
     assert "AccessDenied" in str(err.value)
     assert "secret-bucket-name" not in str(err.value) and "secret/key" not in str(err.value)
+
+
+def test_access_denied_names_the_refused_prefix_and_the_setup_guide():
+    class Denied(FakeS3):
+        def head_object(self, Bucket, Key):
+            from tests.conftest import _client_error
+            raise _client_error("AccessDenied", 403, "HeadObject")
+
+    with pytest.raises(StorageError) as err:
+        Store(Denied(), "secret-bucket-name", "team/robots/").size_of("team/robots/logs/a/b/recording.mcap")
+    text = str(err.value)
+    assert "AccessDenied" in text and "'team/robots/'" in text
+    assert "docs/setup-b2.md#if-it-does-not-work" in text
+    assert "secret-bucket-name" not in text and "recording.mcap" not in text
+
+
+def _bodiless_head(probe_error=None):
+    """Real B2 answers a refused HEAD with 403 and no body, so botocore's code is just "403"."""
+    from tests.conftest import _client_error
+
+    class Denied(FakeS3):
+        def head_object(self, Bucket, Key):
+            raise _client_error("403", 403, "HeadObject")
+
+        def list_objects_v2(self, Bucket, Prefix, MaxKeys=1000):
+            if probe_error:
+                raise probe_error
+            return super().list_objects_v2(Bucket, Prefix, MaxKeys)
+
+    return Store(Denied(), "secret-bucket-name", "team/robots/")
+
+
+def test_bodiless_403_on_head_outside_the_key_prefix_names_the_prefix():
+    from tests.conftest import _client_error
+    st = _bodiless_head(_client_error("AccessDenied", 403, "ListObjectsV2"))
+    with pytest.raises(StorageError) as err:
+        st.size_of("team/robots/logs/a/b/recording.mcap")
+    text = str(err.value)
+    assert "AccessDenied" in text and "'team/robots/'" in text
+    assert "docs/setup-b2.md#if-it-does-not-work" in text
+    assert "secret-bucket-name" not in text
+
+
+@pytest.mark.parametrize("code", ["SignatureDoesNotMatch", "InvalidAccessKeyId"])
+def test_bodiless_403_on_head_with_a_wrong_key_reports_the_key_error(code):
+    from tests.conftest import _client_error
+    st = _bodiless_head(_client_error(code, 403, "ListObjectsV2"))
+    for call in (st.size_of, st.stored_meta):
+        with pytest.raises(StorageError) as err:
+            call("team/robots/logs/a/b/recording.mcap")
+        text = str(err.value)
+        assert code in text and "does not allow this under" not in text
+        assert "setup-b2.md#if-it-does-not-work" in text
+
+
+def test_bodiless_403_on_head_that_cannot_be_explained_names_both_causes():
+    st = _bodiless_head()  # the listing works, so the probe gives no better code
+    with pytest.raises(StorageError) as err:
+        st.size_of("team/robots/logs/a/b/recording.mcap")
+    text = str(err.value)
+    assert "'team/robots/'" in text and "key id or key is wrong" in text
+
+
+def test_connection_closed_during_an_upload_points_to_the_key_and_region():
+    from botocore.exceptions import ConnectionClosedError
+
+    class Closed(FakeS3):
+        def put_object(self, *a, **kw):
+            raise ConnectionClosedError(endpoint_url="https://s3.example.invalid")
+
+    with pytest.raises(StorageError) as err:
+        Store(Closed(), "b", "team/robots/").put_bytes("team/robots/x", b"data")
+    text = str(err.value)
+    assert "closed the connection" in text and "key id" in text and "B2_REGION" in text
+
+
+def test_access_denied_on_cleanup_names_the_prefix_of_the_refused_key():
+    class Denied(FakeS3):
+        def list_object_versions(self, Bucket, Prefix):
+            from tests.conftest import _client_error
+            raise _client_error("AccessDenied", 403, "ListObjectVersions")
+
+    st = Store(Denied(), "b", "other/")
+    st.written = {"kept/run-1/logs/robot-a/s1/recording.mcap"}
+    with pytest.raises(StorageError) as err:
+        st.delete_written()
+    assert "'kept/run-1/'" in str(err.value) and "setup-b2.md#if-it-does-not-work" in str(err.value)
+
+
+def test_key_prefix_is_everything_before_logs():
+    assert key_prefix("p/q/logs/robot-a/s1/recording.mcap") == "p/q/"
+    assert key_prefix("mylogs/logs/index/r/s.parquet") == "mylogs/"
+    assert key_prefix("logs/robot-a/s1/recording.mcap") == ""

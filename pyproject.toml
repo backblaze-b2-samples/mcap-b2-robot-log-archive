@@ -1,11 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "mcap-b2-robot-log-archive"
 version = "0.1.0"
 description = "Archive MCAP robot recordings on Backblaze B2, index topics in Parquet and read one topic with ranged GETs"
-requires-python = ">=3.10"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
 license = "MIT"
+# The same versions as requirements.txt, which also pins every transitive dependency with hashes.
+dependencies = [
+    "boto3==1.44.23",
+    "botocore==1.44.23",
+    "mcap==1.7.0",
+    "pyarrow==26.0.1",
+]
+
+[project.scripts]
+b2-mcap-archive = "mcap_b2_archive.cli:main"
+
+[tool.setuptools]
+packages = ["mcap_b2_archive"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-ra -v"
+markers = ["b2: runs against real Backblaze B2 (needs B2_* settings); deselect with -m \"not b2\""]

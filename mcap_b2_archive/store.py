@@ -38,6 +38,14 @@ def topic_file_name(topic: str) -> str:
     return f"{safe[:80]}-{hashlib.sha1(topic.encode()).hexdigest()[:8]}.mcap"
 
 
+def key_prefix(key: str) -> str:
+    """The prefix a key was written under: everything before its `logs/` folder."""
+    m = re.match(r"^(.*?/)?logs/", key)
+    if m:
+        return m.group(1) or ""
+    return key.rsplit("/", 1)[0] + "/" if "/" in key else ""
+
+
 class Progress:
     """Prints a status line to stderr at most once per interval, so long steps never look hung."""
 
@@ -91,33 +99,53 @@ class _ProgressBody(io.BytesIO):
         return chunk
 
 
-def _wrap(exc: Exception, what: str) -> StorageError:
+SETUP_HELP = ("https://github.com/backblaze-b2-samples/mcap-b2-robot-log-archive/blob/main/"
+              "docs/setup-b2.md#if-it-does-not-work")
+
+
+def _wrap(exc: Exception, what: str, prefix: str = "") -> StorageError:
+    """A short, secret-safe error. An access-denied error names the refused prefix (never a bucket
+    name, key secret or full key) and points to the setup guide."""
     if isinstance(exc, ClientError):
         code = exc.response.get("Error", {}).get("Code", "Unknown")
         status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", "?")
+        if code in ("403", "Forbidden"):
+            # A HEAD response has no body, so the refusal has no code. Store._head_refusal asks B2
+            # for the real one; if that is not possible, say both likely causes.
+            code = "AccessDenied"
+            hint = (f"either the application key does not allow this under "
+                    f"{f'prefix {prefix!r}' if prefix else 'the bucket root (no --prefix)'} (keys work only "
+                    f"for the prefix they were created for), or the key id or key is wrong. See {SETUP_HELP}")
+            return StorageError(f"B2 refused {what}: {code} (HTTP {status}); {hint}")
+        where = f"prefix '{prefix}'" if prefix else "the bucket root (no --prefix)"
         hint = {
-            "AccessDenied": "the application key lacks permission for this bucket or operation",
-            "InvalidAccessKeyId": "the application key id is not valid",
-            "SignatureDoesNotMatch": "the application key does not match its id",
-            "NoSuchBucket": "the bucket does not exist or the key cannot see it",
+            "AccessDenied": f"the application key does not allow this under {where}; keys work only for "
+                            f"the prefix they were created for. See {SETUP_HELP}",
+            "InvalidAccessKeyId": f"the application key id is not valid. See {SETUP_HELP}",
+            "SignatureDoesNotMatch": f"the application key does not match its id. See {SETUP_HELP}",
+            "NoSuchBucket": f"the bucket does not exist or the key cannot see it. See {SETUP_HELP}",
         }.get(code, "see the B2 error code")
         return StorageError(f"B2 refused {what}: {code} (HTTP {status}); {hint}")
+    if type(exc).__name__ == "ConnectionClosedError":
+        # B2 closes the connection on an upload signed with an unknown key id.
+        return StorageError(f"B2 closed the connection while {what}: check the network, B2_REGION, "
+                            f"and the application key id and key. See {SETUP_HELP}")
     return StorageError(f"could not reach B2 while {what}: {type(exc).__name__}")
 
 
 class Store:
-    """One bucket and a key root. All keys this object touches start with `root`."""
+    """One bucket and a key prefix. All keys this object touches start with `prefix`."""
 
-    def __init__(self, client, bucket: str, root: str = ""):
-        if root and not root.endswith("/"):
-            root += "/"
-        self.client, self.bucket, self.root = client, bucket, root
+    def __init__(self, client, bucket: str, prefix: str = ""):
+        if prefix and not prefix.endswith("/"):
+            prefix += "/"
+        self.client, self.bucket, self.prefix = client, bucket, prefix
         self.written: set[str] = set()
         self.unfinished: set[str] = set()  # keys whose failed upload could not be cancelled in B2
 
     # --- key layout -------------------------------------------------------------------------
     def session_prefix(self, robot: str, session: str) -> str:
-        return f"{self.root}logs/{check_name('robot', robot)}/{check_name('session', session)}/"
+        return f"{self.prefix}logs/{check_name('robot', robot)}/{check_name('session', session)}/"
 
     def recording_key(self, robot: str, session: str) -> str:
         return self.session_prefix(robot, session) + "recording.mcap"
@@ -126,11 +154,11 @@ class Store:
         return self.session_prefix(robot, session) + "topics/" + topic_file_name(topic)
 
     def index_key(self, robot: str, session: str) -> str:
-        return f"{self.root}logs/index/{check_name('robot', robot)}/{check_name('session', session)}.parquet"
+        return f"{self.prefix}logs/index/{check_name('robot', robot)}/{check_name('session', session)}.parquet"
 
     @property
     def index_prefix(self) -> str:
-        return f"{self.root}logs/index/"
+        return f"{self.prefix}logs/index/"
 
     # --- operations -------------------------------------------------------------------------
     def put_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream",
@@ -140,7 +168,7 @@ class Store:
         try:
             self.client.put_object(Bucket=self.bucket, Key=key, Body=body, ContentType=content_type, **extra)
         except (ClientError, BotoCoreError) as exc:
-            raise _wrap(exc, "an upload") from None
+            raise _wrap(exc, "an upload", self.prefix) from None
         self.written.add(key)
 
     def size_of(self, key: str) -> Optional[int]:
@@ -149,9 +177,9 @@ class Store:
         except ClientError as exc:
             if exc.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
                 return None
-            raise _wrap(exc, "a size check") from None
+            raise self._head_refusal(exc, "a size check") from None
         except BotoCoreError as exc:
-            raise _wrap(exc, "a size check") from None
+            raise _wrap(exc, "a size check", self.prefix) from None
 
     def get_bytes(self, key: str) -> bytes:
         try:
@@ -159,9 +187,9 @@ class Store:
         except ClientError as exc:
             if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
                 raise NotFoundError("object not found in the archive") from None
-            raise _wrap(exc, "a download") from None
+            raise _wrap(exc, "a download", self.prefix) from None
         except BotoCoreError as exc:
-            raise _wrap(exc, "a download") from None
+            raise _wrap(exc, "a download", self.prefix) from None
 
     def list_keys(self, prefix: str) -> list[str]:
         keys: list[str] = []
@@ -169,7 +197,7 @@ class Store:
             for page in self.client.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix):
                 keys += [o["Key"] for o in page.get("Contents", [])]
         except (ClientError, BotoCoreError) as exc:
-            raise _wrap(exc, "a listing") from None
+            raise _wrap(exc, "a listing", self.prefix) from None
         return keys
 
     def abort_stale_uploads(self, key: str) -> None:
@@ -217,7 +245,7 @@ class Store:
                 Bucket=self.bucket, Key=key, ContentType="application/octet-stream", Metadata=metadata
             )["UploadId"]
         except (ClientError, BotoCoreError) as exc:
-            raise _wrap(exc, "starting a multipart upload") from None
+            raise _wrap(exc, "starting a multipart upload", self.prefix) from None
         try:
             parts = self._upload_parts(key, upload_id, path, part_size, size, progress, workers)
             self.client.complete_multipart_upload(
@@ -233,7 +261,7 @@ class Store:
                 print(f"[upload] could not cancel the unfinished upload of {key}: it is still open in B2; "
                       "uploading this recording again cancels it", file=sys.stderr, flush=True)
             if isinstance(exc, (ClientError, BotoCoreError)):
-                raise _wrap(exc, "a multipart upload") from None
+                raise _wrap(exc, "a multipart upload", self.prefix) from None
             raise
         self.written.add(key)
         return {"key": key, "bytes": size, "sha256": digest, "parts": len(parts)}
@@ -289,8 +317,22 @@ class Store:
     def stored_meta(self, key: str) -> dict:
         try:
             return self.client.head_object(Bucket=self.bucket, Key=key).get("Metadata", {})
-        except (ClientError, BotoCoreError) as exc:
-            raise _wrap(exc, "a metadata check") from None
+        except ClientError as exc:
+            raise self._head_refusal(exc, "a metadata check") from None
+        except BotoCoreError as exc:
+            raise _wrap(exc, "a metadata check", self.prefix) from None
+
+    def _head_refusal(self, exc: ClientError, what: str) -> StorageError:
+        """A refused HEAD carries no error code: a wrong key and a prefix the key does not cover
+        both come back as a bare 403. One small listing under the prefix returns the real code."""
+        if exc.response.get("Error", {}).get("Code") in ("403", "Forbidden"):
+            try:
+                self.client.list_objects_v2(Bucket=self.bucket, Prefix=self.prefix, MaxKeys=1)
+            except ClientError as probe:
+                return _wrap(probe, what, self.prefix)
+            except BotoCoreError:
+                pass
+        return _wrap(exc, what, self.prefix)
 
     def stored_sha256(self, key: str) -> Optional[str]:
         return self.stored_meta(key).get("sha256")
@@ -308,7 +350,7 @@ class Store:
                 progress.update(total)
             progress.update(total, force=True)
         except (ClientError, BotoCoreError) as exc:
-            raise _wrap(exc, "a verification download") from None
+            raise _wrap(exc, "a verification download", self.prefix) from None
         return sha.hexdigest(), total
 
     def presign(self, key: str, expires: int) -> str:
@@ -336,7 +378,7 @@ class Store:
                         self.client.delete_object(Bucket=self.bucket, Key=key, VersionId=item["VersionId"])
                         removed += 1
             except (ClientError, BotoCoreError) as exc:
-                raise _wrap(exc, "cleanup") from None
+                raise _wrap(exc, "cleanup", key_prefix(key)) from None
         self.written.clear()
         return removed
 
@@ -379,10 +421,10 @@ class RangedObject:
                 data = resp["Body"].read()
                 break
             except ClientError as exc:
-                raise _wrap(exc, "a ranged read") from None
+                raise _wrap(exc, "a ranged read", self.store.prefix) from None
             except BotoCoreError as exc:
                 if attempt == FETCH_ATTEMPTS:
-                    raise _wrap(exc, "a ranged read") from None
+                    raise _wrap(exc, "a ranged read", self.store.prefix) from None
                 print(f"[ranged read] network error ({type(exc).__name__}), retrying {attempt}/{FETCH_ATTEMPTS - 1}",
                       file=sys.stderr, flush=True)
                 time.sleep(min(2 ** attempt, 15))

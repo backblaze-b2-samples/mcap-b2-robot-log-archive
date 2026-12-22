@@ -13,7 +13,15 @@ from mcap_b2_archive import synth
 from mcap_b2_archive.config import REQUIRED, load_env_file, make_client
 from mcap_b2_archive.store import Store
 
-REPO = "mcap-b2-robot-log-archive"
+FAKE_PREFIX = "fake-prefix/"
+
+
+def b2_test_prefix() -> str:
+    """MCAP_ARCHIVE_TEST_PREFIX when set, else a fresh prefix per run, so runs never share keys."""
+    given = os.environ.get("MCAP_ARCHIVE_TEST_PREFIX")
+    if given:
+        return given
+    return f"mcap-b2-robot-log-archive/tests-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{secrets.token_hex(2)}/"
 
 
 def _client_error(code: str, status: int, op: str) -> ClientError:
@@ -89,6 +97,10 @@ class FakeS3:
         return {"Uploads": [{"Key": u["key"], "UploadId": uid} for uid, u in self.uploads.items()
                             if u["key"].startswith(Prefix)]}
 
+    def list_objects_v2(self, Bucket, Prefix, MaxKeys=1000):
+        keys = [k for k in sorted(self.objects) if k.startswith(Prefix)][:MaxKeys]
+        return {"Contents": [{"Key": k} for k in keys], "KeyCount": len(keys)}
+
     def get_paginator(self, name):
         outer = self
 
@@ -114,18 +126,19 @@ def b2_settings():
     return values if all(values.values()) else None
 
 
-@pytest.fixture(scope="module", params=["fake", "b2"])
+@pytest.fixture(scope="module", params=["fake", pytest.param("b2", marks=pytest.mark.b2)])
 def store(request):
-    """The same tests run against the in-memory stand-in and, when configured, real B2."""
-    nonce = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{secrets.token_hex(2)}"
+    """The same tests run against the in-memory stand-in and, when configured, real B2.
+
+    `pytest -m "not b2"` (make test-offline) deselects the real-B2 cases even when B2_* is set."""
     if request.param == "fake":
-        st = Store(FakeS3(), "fake-bucket", f"create-sample/{REPO}/{nonce}/")
+        st = Store(FakeS3(), "fake-bucket", FAKE_PREFIX)
         yield st
         return
     values = b2_settings()
     if not values:
         pytest.skip("B2_* settings not present: skipping tests against real B2")
-    st = Store(make_client(values), values["B2_BUCKET_NAME"], f"create-sample/{REPO}/{nonce}/")
+    st = Store(make_client(values), values["B2_BUCKET_NAME"], b2_test_prefix())
     try:
         yield st
     finally:

@@ -33,7 +33,8 @@ def settings() -> dict:
     missing = [k for k in REQUIRED if not os.environ.get(k)]
     if missing:
         raise ConfigError(
-            "missing B2 settings: " + ", ".join(missing) + ". Copy .env.example to .env and fill it in."
+            "missing B2 settings: " + ", ".join(missing) + ". Export them, or put them in a .env file in "
+            "the current folder (see .env.example)."
         )
     values = {k: os.environ[k] for k in REQUIRED}
     if not _REGION.match(values["B2_REGION"]):
