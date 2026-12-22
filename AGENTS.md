@@ -11,7 +11,7 @@ GET requests. Hot topics can be re-chunked into narrow per-topic files.
 
 - Entrypoints: `python -m mcap_b2_archive <command>` (`mcap_b2_archive/cli.py`); commands are
   `generate`, `archive`, `archive-dir`, `query`, `extract`, `rechunk`, `share`, `cleanup`, `demo`.
-- Modules: `store.py` (B2 access, multipart upload, `RangedObject`), `recording.py` (MCAP summary and
+- Modules: `store.py` (B2 access, multipart upload with up to `--workers` parts in flight, `RangedObject`), `recording.py` (MCAP summary and
   windowed reads), `index.py` (Parquet index), `ops.py` (the workflow), `synth.py` (demo recordings),
   `config.py` (settings and the one S3 client factory).
 - Extension points: a new command is a `cmd_*` function plus a subparser in `cli.py`; a new index

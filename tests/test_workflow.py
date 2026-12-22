@@ -324,3 +324,87 @@ def test_upload_progress_ignores_the_checksum_pass_and_follows_the_send():
     body.read(20)
     body.read(80)
     assert seen == [20, 100]
+
+
+class _SlowS3(FakeS3):
+    """Counts how many parts are being sent at the same moment."""
+
+    def __init__(self, delay=0.05):
+        super().__init__()
+        import threading
+        self.delay, self.active, self.peak, self._lock = delay, 0, 0, threading.Lock()
+
+    def upload_part(self, Bucket, Key, UploadId, PartNumber, Body, **kw):
+        import time
+        with self._lock:
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+        try:
+            time.sleep(self.delay)
+            return super().upload_part(Bucket, Key, UploadId, PartNumber, Body, **kw)
+        finally:
+            with self._lock:
+                self.active -= 1
+
+
+def _parts_file(tmp_path, parts=9):
+    data = b"".join(bytes([i]) * MIN_PART for i in range(parts)) + b"tail"
+    f = tmp_path / "many.bin"
+    f.write_bytes(data)
+    return f, data
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_parallel_upload_keeps_the_bytes_and_the_part_order(tmp_path, workers):
+    f, data = _parts_file(tmp_path)
+    fake = _SlowS3()
+    out = Store(fake, "b", "run/").upload_file("run/x", f, part_size=MIN_PART, workers=workers)
+    assert out["parts"] == 10 and fake.objects["run/x"] == data
+    assert fake.peak <= workers and (fake.peak > 1 if workers > 1 else fake.peak == 1)
+
+
+def test_parallel_upload_never_sends_more_parts_than_workers(tmp_path):
+    f, _ = _parts_file(tmp_path, parts=12)
+    fake = _SlowS3()
+    Store(fake, "b", "run/").upload_file("run/x", f, part_size=MIN_PART, workers=3)
+    assert fake.peak == 3
+
+
+def test_failed_part_in_a_parallel_upload_aborts_and_leaves_nothing(tmp_path):
+    f, _ = _parts_file(tmp_path)
+    fake = _SlowS3()
+    fake.fail_part = 5
+    st = Store(fake, "b", "run/")
+    with pytest.raises(StorageError):
+        st.upload_file("run/x", f, part_size=MIN_PART, workers=4)
+    assert fake.active == 0  # running parts finished before the upload was cancelled
+    assert fake.aborted == 1 and fake.uploads == {} and fake.objects == {} and st.written == set()
+    fake.fail_part = None
+    assert st.upload_file("run/x", f, part_size=MIN_PART, workers=4)["parts"] == 10
+
+
+def test_parallel_upload_progress_only_goes_up_and_ends_at_100(tmp_path, capsys):
+    f, _ = _parts_file(tmp_path)
+    Store(_SlowS3(0.01), "b", "run/").upload_file("run/x", f, part_size=MIN_PART, workers=4)
+    pct = [float(line.split("%")[0].split()[-1]) for line in capsys.readouterr().err.splitlines() if "%" in line]
+    assert pct == sorted(pct) and pct[-1] == 100.0
+
+
+@pytest.mark.parametrize("workers", [0, 17])
+def test_workers_outside_the_allowed_range_are_refused(tmp_path, workers):
+    f, _ = _parts_file(tmp_path)
+    with pytest.raises(ConfigError):
+        Store(FakeS3(), "b", "run/").upload_file("run/x", f, part_size=MIN_PART, workers=workers)
+
+
+def test_archive_dir_without_workers_uses_the_default(recordings, tmp_path):
+    """`demo` calls cmd_archive_dir with no `workers` attribute; it must fall back to the default."""
+    import argparse
+    import shutil
+
+    from mcap_b2_archive import cli
+    dest = tmp_path / "robot-x" / "session-01"
+    dest.mkdir(parents=True)
+    shutil.copy(recordings["small"], dest / "recording.mcap")
+    st = Store(FakeS3(), "fake-bucket", "create-sample/test-no-workers/")
+    cli.cmd_archive_dir(argparse.Namespace(dir=str(tmp_path), part_size=MIN_PART, verify=True), st)

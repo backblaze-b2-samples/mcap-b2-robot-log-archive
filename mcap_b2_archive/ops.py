@@ -7,13 +7,14 @@ from pathlib import Path
 
 from .errors import ConfigError, NotFoundError, RecordingError
 from . import index, recording
-from .store import DEFAULT_PART, Progress, Store
+from .store import DEFAULT_PART, DEFAULT_WORKERS, Progress, Store
 
 HOT_CHUNK_SIZE = 16 * 1024  # narrow chunks for a re-chunked topic file
 REWRITE_READAHEAD = 8 * 1024 * 1024  # block size for the sequential read of a re-chunk
 
 
-def archive(store: Store, path: Path, robot: str, session: str, part_size: int = DEFAULT_PART, verify: bool = False) -> dict:
+def archive(store: Store, path: Path, robot: str, session: str, part_size: int = DEFAULT_PART, verify: bool = False,
+            workers: int = DEFAULT_WORKERS) -> dict:
     """Upload one finished recording, then index it from what B2 now holds."""
     if not path.is_file():
         raise ConfigError(f"recording not found: {path}")
@@ -21,7 +22,7 @@ def archive(store: Store, path: Path, robot: str, session: str, part_size: int =
         recording.read_summary(recording.open_reader(fh))
     key = store.recording_key(robot, session)
     t0 = time.monotonic()
-    up = store.upload_file(key, path, part_size, label=f"upload {robot}/{session}")
+    up = store.upload_file(key, path, part_size, label=f"upload {robot}/{session}", workers=workers)
     seconds = time.monotonic() - t0
     if store.size_of(key) != up["bytes"]:
         raise RecordingError("the uploaded object's size differs from the local file")

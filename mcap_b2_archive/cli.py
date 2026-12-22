@@ -12,7 +12,7 @@ from pathlib import Path
 from . import USER_AGENT_EXTRA, __version__, index, ops, recording, synth
 from .config import make_client, settings
 from .errors import ArchiveError, ConfigError, RecordingError
-from .store import DEFAULT_PART, Store
+from .store import DEFAULT_PART, DEFAULT_WORKERS, MAX_WORKERS, Store
 
 REPO = "mcap-b2-robot-log-archive"
 
@@ -69,7 +69,8 @@ def cmd_generate(a, _):
 
 
 def cmd_archive(a, store):
-    rep = ops.archive(store, Path(a.file), a.robot, a.session, a.part_size, a.verify)
+    rep = ops.archive(store, Path(a.file), a.robot, a.session, a.part_size, a.verify,
+                      getattr(a, "workers", DEFAULT_WORKERS))
     print(f"archived {a.robot}/{a.session}: {mib(rep['bytes'])} in {rep['parts']} part(s), {rep['seconds']:.1f}s, "
           f"{rep['topics']} topics indexed, read-back {'verified' if rep['read_back_verified'] else 'not requested'}")
 
@@ -81,7 +82,8 @@ def cmd_archive_dir(a, store):
     for i, f in enumerate(files, 1):
         print(f"[{i}/{len(files)}] {f.parent.parent.name}/{f.parent.name}", file=sys.stderr, flush=True)
         cmd_archive(argparse.Namespace(file=str(f), robot=f.parent.parent.name, session=f.parent.name,
-                                       part_size=a.part_size, verify=a.verify), store)
+                                       part_size=a.part_size, verify=a.verify,
+                                       workers=getattr(a, "workers", DEFAULT_WORKERS)), store)
 
 
 def cmd_query(a, store):
@@ -221,12 +223,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("file")
     target(sp)
     sp.add_argument("--part-size", type=int, default=DEFAULT_PART)
+    sp.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
+                    help=f"parts of a multipart upload sent at the same time (1 to {MAX_WORKERS}, default %(default)s)")
     sp.add_argument("--verify", action="store_true", help="download it again and compare SHA-256")
     manifest(sp)
 
     sp = add("archive-dir", cmd_archive_dir, "archive every <robot>/<session>/recording.mcap in a folder")
     sp.add_argument("dir")
     sp.add_argument("--part-size", type=int, default=DEFAULT_PART)
+    sp.add_argument("--workers", type=int, default=DEFAULT_WORKERS,
+                    help=f"parts of a multipart upload sent at the same time (1 to {MAX_WORKERS}, default %(default)s)")
     sp.add_argument("--verify", action="store_true")
     manifest(sp)
 
