@@ -1,7 +1,7 @@
 import pytest
 
 from mcap_b2_archive.errors import ConfigError, StorageError
-from mcap_b2_archive.store import RangedObject, Store, check_name, topic_file_name
+from mcap_b2_archive.store import RangedObject, Store, check_name, key_prefix, topic_file_name
 from tests.conftest import FakeS3
 
 
@@ -68,3 +68,36 @@ def test_storage_errors_do_not_echo_credentials():
         Store(Denied(), "secret-bucket-name").size_of("secret/key")
     assert "AccessDenied" in str(err.value)
     assert "secret-bucket-name" not in str(err.value) and "secret/key" not in str(err.value)
+
+
+def test_access_denied_names_the_refused_prefix_and_the_setup_guide():
+    class Denied(FakeS3):
+        def head_object(self, Bucket, Key):
+            from tests.conftest import _client_error
+            raise _client_error("AccessDenied", 403, "HeadObject")
+
+    with pytest.raises(StorageError) as err:
+        Store(Denied(), "secret-bucket-name", "team/robots/").size_of("team/robots/logs/a/b/recording.mcap")
+    text = str(err.value)
+    assert "AccessDenied" in text and "'team/robots/'" in text
+    assert "docs/setup-b2.md#if-it-does-not-work" in text
+    assert "secret-bucket-name" not in text and "recording.mcap" not in text
+
+
+def test_access_denied_on_cleanup_names_the_prefix_of_the_refused_key():
+    class Denied(FakeS3):
+        def list_object_versions(self, Bucket, Prefix):
+            from tests.conftest import _client_error
+            raise _client_error("AccessDenied", 403, "ListObjectVersions")
+
+    st = Store(Denied(), "b", "other/")
+    st.written = {"kept/run-1/logs/robot-a/s1/recording.mcap"}
+    with pytest.raises(StorageError) as err:
+        st.delete_written()
+    assert "'kept/run-1/'" in str(err.value) and "setup-b2.md#if-it-does-not-work" in str(err.value)
+
+
+def test_key_prefix_is_everything_before_logs():
+    assert key_prefix("p/q/logs/robot-a/s1/recording.mcap") == "p/q/"
+    assert key_prefix("mylogs/logs/index/r/s.parquet") == "mylogs/"
+    assert key_prefix("logs/robot-a/s1/recording.mcap") == ""

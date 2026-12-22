@@ -1,7 +1,7 @@
 """The card's self-test: multipart upload, Parquet index, narrow ranged reads, re-chunking.
 
-Runs against an in-memory S3 stand-in always, and against real B2 (under the run prefix
-create-sample/<repo>/<nonce>/) when B2_* settings are present.
+Runs against an in-memory S3 stand-in always, and against real B2 (under MCAP_ARCHIVE_TEST_PREFIX,
+or a fresh mcap-b2-robot-log-archive/tests-<timestamp>-<hex>/ prefix) when B2_* settings are present.
 """
 
 import hashlib
@@ -203,7 +203,7 @@ def test_failed_multipart_upload_is_aborted_and_the_next_run_works(recordings):
 
 def test_part_size_below_the_b2_minimum_is_refused(store, recordings):
     with pytest.raises(ConfigError):
-        store.upload_file(store.root + "x", recordings["big"], part_size=MIN_PART - 1)
+        store.upload_file(store.prefix + "x", recordings["big"], part_size=MIN_PART - 1)
 
 
 def test_rearchiving_a_session_makes_its_old_topic_file_inert(store, recordings, tmp_path):
@@ -406,5 +406,5 @@ def test_archive_dir_without_workers_uses_the_default(recordings, tmp_path):
     dest = tmp_path / "robot-x" / "session-01"
     dest.mkdir(parents=True)
     shutil.copy(recordings["small"], dest / "recording.mcap")
-    st = Store(FakeS3(), "fake-bucket", "create-sample/test-no-workers/")
+    st = Store(FakeS3(), "fake-bucket", "fake-prefix/no-workers/")
     cli.cmd_archive_dir(argparse.Namespace(dir=str(tmp_path), part_size=MIN_PART, verify=True), st)
