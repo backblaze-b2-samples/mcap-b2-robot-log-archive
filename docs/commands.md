@@ -72,15 +72,17 @@ What the options mean:
 ## Behavior to know
 
 - `archive` replaces a session that already exists (recording and index). Two `archive` runs on
-  the same session at the same time are not coordinated: the last to finish wins, and without
-  `--verify` both report success.
+  the same session at the same time are not coordinated: the last to finish wins. Both
+  usually report success, and `--verify` does not detect it; a run whose upload is replaced
+  before its own checks fails with a size or SHA-256 mismatch.
 - `rechunk` reads almost the whole recording once, so on a large file it takes about as long as
   a download. It does one topic per run and cannot resume; if it is interrupted, run it again.
 - `share` creates `--out` with mode 0600 only if it did not exist; an existing file keeps its
   permissions and is overwritten, and a symbolic link is followed, so the file it points to is
   overwritten. Give it a new path in a private folder.
-- Objects written without `--manifest` (your own recordings, for example) stay in B2 until you
-  delete them yourself, in the web console or with the `b2` CLI.
+- Objects that `archive`, `archive-dir` or `rechunk` write without `--manifest` stay in B2
+  until you delete them yourself, in the web console or with the `b2` CLI. `demo` deletes its
+  own objects unless you pass `--keep`.
 - `cleanup` deletes the exact keys a manifest lists, every version of each, under any prefix:
   `--prefix` does not limit it, so check a manifest before you run it. It then deletes the
   manifest, so a second run on the same file ends with `manifest not found`.
