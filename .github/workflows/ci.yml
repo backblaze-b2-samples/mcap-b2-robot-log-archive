@@ -19,8 +19,6 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install pinned dependencies
-        run: |
-          python -m venv .venv
-          .venv/bin/pip install --require-hashes -r requirements-dev.txt
-      - name: Offline tests (no B2 credentials; tests against B2 are skipped)
-        run: .venv/bin/python -m pytest
+        run: make setup
+      - name: Offline tests (no B2 credentials; tests against B2 are deselected)
+        run: make test-offline
