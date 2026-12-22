@@ -55,8 +55,8 @@ every command that reads or writes the same data the same value. `demo` instead 
 What the options mean:
 
 - `--robot` and `--session` name the recording's place in the archive,
-  `logs/<robot>/<session>/`: letters, digits, `.`, `_` and `-`, up to 64 characters. The robot
-  name `index` is reserved.
+  `logs/<robot>/<session>/`: letters, digits, `.`, `_` and `-`, up to 64 characters, starting
+  with a letter or digit; a name containing `..` is refused. The robot name `index` is reserved.
 - `--start` and `--end` take epoch seconds or ISO-8601 such as `2026-04-12T09:30:00Z`. A time
   without a zone is read as UTC, and printed times are UTC.
 - `--verify` downloads the uploaded object again and compares its SHA-256 with the local file,
@@ -64,17 +64,23 @@ What the options mean:
 - `--manifest FILE` adds every key the command wrote to `FILE` (it merges with an existing
   manifest), so `cleanup --manifest FILE` can delete exactly those objects later. It is written
   also when the command fails or is interrupted, listing the objects it finished.
+- `--part-size BYTES`: a recording at or below it goes up as one request and is read into
+  memory whole, so keep it to tens of MiB; above it, the upload is multipart.
 - `--workers N` holds about N parts in memory. More workers help only while your uplink has
   room; [benchmarks.md](benchmarks.md) has measured examples.
 
 ## Behavior to know
 
 - `archive` replaces a session that already exists (recording and index). Two `archive` runs on
-  the same session at the same time are not coordinated: the last to finish wins.
+  the same session at the same time are not coordinated: the last to finish wins, and without
+  `--verify` both report success.
 - `rechunk` reads almost the whole recording once, so on a large file it takes about as long as
   a download. It does one topic per run and cannot resume; if it is interrupted, run it again.
 - `share` creates `--out` with mode 0600 only if it did not exist; an existing file keeps its
-  permissions, and a symbolic link is followed. Give it a new path in a private folder.
+  permissions and is overwritten, and a symbolic link is followed, so the file it points to is
+  overwritten. Give it a new path in a private folder.
+- Objects written without `--manifest` (your own recordings, for example) stay in B2 until you
+  delete them yourself, in the web console or with the `b2` CLI.
 - `cleanup` deletes the exact keys a manifest lists, every version of each, under any prefix:
   `--prefix` does not limit it, so check a manifest before you run it. It then deletes the
   manifest, so a second run on the same file ends with `manifest not found`.
@@ -98,4 +104,5 @@ What the options mean:
   topic not found; `4` B2 refused the request or could not be reached; `5` the recording is
   corrupt or failed an integrity check; `130` stopped with Ctrl+C; `1` an unexpected error (such
   as a manifest that is not valid JSON). Error messages never contain credentials, bucket names
-  or links.
+  or presigned links; access, key and bucket errors from B2 end with a link to the setup guide's
+  troubleshooting table.

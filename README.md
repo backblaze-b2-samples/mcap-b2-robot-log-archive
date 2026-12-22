@@ -100,8 +100,8 @@ from a robot to B2 as they finish, see
 - There is no catalog service and no locking: archive a given session from one place at a time.
   Archiving a session again replaces its recording and index.
 - B2 allows at most 10,000 parts per object, so with the default 8 MiB parts the largest
-  recording is about 78 GiB; pass a larger `--part-size` for bigger files. A failed part ends the
-  upload, which is cancelled and can be run again.
+  recording is about 78 GiB, and the sample does not check this; pass a larger `--part-size` for
+  bigger files. A failed part ends the upload, which is cancelled and can be run again.
 - It does not record on a robot, convert ROS 2 bags, visualize, label or train. Viewers that
   accept a URL can open a `share` link.
 - The synthetic recordings carry opaque camera and lidar bytes, not real images or point clouds.
@@ -110,7 +110,7 @@ from a robot to B2 as they finish, see
 ## FAQ
 
 **What do I need to run it?**
-Python 3.11 to 3.13 (pyarrow publishes wheels for these), uv, a B2 bucket and one application
+Python 3.11 to 3.13 (pyarrow publishes wheels for these), uv, git, a B2 bucket and one application
 key with `listFiles`, `readFiles`, `writeFiles` and `deleteFiles` for your prefix. No GPU.
 
 **What does it store in B2, and how do I delete it?**
