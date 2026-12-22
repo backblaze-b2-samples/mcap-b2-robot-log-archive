@@ -14,7 +14,7 @@ from .config import make_client, settings
 from .errors import ArchiveError, ConfigError, RecordingError
 from .store import DEFAULT_PART, DEFAULT_WORKERS, MAX_WORKERS, Store
 
-REPO = "mcap-b2-robot-log-archive"
+DEFAULT_PREFIX = "mcap-b2-robot-log-archive/"  # stable, so an archive accumulates across runs
 
 
 def parse_time(text: str) -> int:
@@ -41,7 +41,8 @@ def mib(n: float) -> str:
 
 
 def build_store(args) -> Store:
-    return Store(make_client(settings()), settings()["B2_BUCKET_NAME"], args.root)
+    prefix = DEFAULT_PREFIX if args.prefix is None else args.prefix
+    return Store(make_client(settings()), settings()["B2_BUCKET_NAME"], prefix)
 
 
 def save_manifest(store: Store, path: str | None) -> None:
@@ -131,17 +132,26 @@ def cmd_cleanup(a, store):
     print(f"removed {removed} object version(s) listed in the manifest")
 
 
-def new_nonce() -> str:
-    return f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{secrets.token_hex(2)}"
+def demo_prefix(given: str | None) -> str:
+    """The demo's prefix: the one given with --prefix, else a fresh one per run."""
+    if given is not None:
+        return given
+    return f"{DEFAULT_PREFIX}demo-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{secrets.token_hex(2)}/"
+
+
+def ensure_no_archive(store: Store) -> None:
+    """The demo cleans up every version of the keys it writes, so it never runs over an existing archive."""
+    if store.list_keys(store.prefix + "logs/"):
+        raise ConfigError(f"the prefix '{store.prefix}' already holds an archive; give the demo an empty "
+                          "prefix with --prefix")
 
 
 def cmd_demo(a, _):
     if a.keep and not a.manifest:
         raise ConfigError("--keep needs --manifest, so the kept objects can be cleaned up exactly")
-    nonce = a.nonce or new_nonce()
-    root = f"create-sample/{REPO}/{nonce}/"
-    store = build_store(argparse.Namespace(root=root))
-    print(f"demo prefix: {root}")
+    store = build_store(argparse.Namespace(prefix=demo_prefix(a.prefix)))
+    print(f"demo prefix: {store.prefix}")
+    ensure_no_archive(store)
     try:
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -195,9 +205,11 @@ def cmd_demo(a, _):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="mcap-b2-archive", description=__doc__)
+    p = argparse.ArgumentParser(prog="b2-mcap-archive", description=__doc__)
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__} ({USER_AGENT_EXTRA})")
-    p.add_argument("--root", default="", help="key prefix placed before logs/ (default: none)")
+    p.add_argument("--prefix", default=None,
+                   help=f"key prefix placed before logs/ (default: {DEFAULT_PREFIX}; "
+                        "the demo uses a fresh one per run unless given)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def add(name, fn, help_, needs_b2=True):
@@ -265,7 +277,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = add("demo", cmd_demo, "run the whole workflow on a larger recording and clean up", False)
     sp.add_argument("--duration", type=float, default=40, help="seconds in the largest recording (about 1.1 MiB per second)")
-    sp.add_argument("--nonce")
     sp.add_argument("--keep", action="store_true", help="leave the demo's objects in B2 (needs --manifest)")
     manifest(sp)
     return p

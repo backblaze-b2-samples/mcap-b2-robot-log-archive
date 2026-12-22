@@ -67,3 +67,41 @@ def test_parse_time_accepts_epoch_and_iso_and_rejects_junk():
     assert cli.parse_time("2026-01-01T00:00:30Z") == (1_767_225_600 + 30) * 10**9
     with pytest.raises(ConfigError):
         cli.parse_time("tomorrow-ish")
+
+
+def test_prefix_defaults_to_the_sample_name_and_the_flag_overrides_it(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for k, v in VALUES.items():
+        monkeypatch.setenv(k, v)
+    parser = cli.build_parser()
+    assert cli.build_store(parser.parse_args(["query", "--topic", "/imu", "--start", "0", "--end", "1"])).prefix \
+        == "mcap-b2-robot-log-archive/"
+    args = parser.parse_args(["--prefix", "mine/run-1/", "query", "--topic", "/imu", "--start", "0", "--end", "1"])
+    assert cli.build_store(args).prefix == "mine/run-1/"
+
+
+def test_demo_uses_the_given_prefix_else_a_fresh_one():
+    assert cli.demo_prefix("mine/demo/") == "mine/demo/"
+    fresh = cli.demo_prefix(None)
+    assert re.fullmatch(r"mcap-b2-robot-log-archive/demo-\d{8}T\d{6}Z-[0-9a-f]{4}/", fresh)
+
+
+def test_demo_refuses_a_prefix_that_already_holds_an_archive():
+    from mcap_b2_archive.store import Store
+    from tests.conftest import FakeS3
+
+    s3 = FakeS3()
+    st = Store(s3, "b", "mine/")
+    cli.ensure_no_archive(st)
+    s3.objects["mine/logs/robot-a/s1/recording.mcap"] = b"x"
+    with pytest.raises(ConfigError):
+        cli.ensure_no_archive(st)
+
+
+def test_settings_are_read_from_a_dotenv_in_the_current_folder(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for name in config.REQUIRED:
+        monkeypatch.setenv(name, "")  # so the values the .env loads are removed after the test
+        monkeypatch.delenv(name)
+    (tmp_path / ".env").write_text("".join(f"{k}={v}\n" for k, v in VALUES.items()))
+    assert config.settings()["B2_REGION"] == REGION
