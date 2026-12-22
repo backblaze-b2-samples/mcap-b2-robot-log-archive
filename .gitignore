@@ -7,3 +7,7 @@ __pycache__/
 /out/
 /data/
 *.egg-info/
+examples/downloads/
+.DS_Store
+*.swp
+build/
