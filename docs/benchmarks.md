@@ -1,6 +1,6 @@
 # Measurements
 
-Figures from real runs of `mcap-b2-robot-log-archive` against Backblaze B2. The README publishes no numbers; they live
+Figures from real runs of `mcap-b2-robot-log-archive` against Backblaze B2. The README quotes figures only from
 here, each with the conditions it was taken under. Every figure comes from **one run**: treat differences of
 about ±20 % as noise, and expect yours to differ with the recording, the region, the connection and whether a VPN is on.
 The byte counts for a given recording and window do not depend on the connection and should match.
@@ -28,8 +28,8 @@ One synthetic recording of 101.59 MiB uploaded in 13 parts of 8 MiB, with the sa
 ## 2. One real recording, 922.87 MiB
 
 `data/bimanual/xarm6/place_clothing_into_basket/recording_0021.mcap` from the Labelbox
-[robotics-datasets](https://huggingface.co/datasets/Labelbox/robotics-datasets) collection (CC BY 4.0; see the README for the
-attribution): 967,695,423 bytes, 17.1 s, 501 chunks, 23,968 messages on 20 topics.
+[robotics-datasets](https://huggingface.co/datasets/Labelbox/robotics-datasets) collection (CC BY 4.0; see
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) for the attribution): 967,695,423 bytes, 17.1 s, 501 chunks, 23,968 messages on 20 topics.
 
 | Step | VPN on, 1 worker (before parallel parts) | VPN off, 4 workers |
 |---|---|---|
@@ -64,7 +64,7 @@ Synthetic recordings from `generate --robots 2 --sessions 2 --duration 930`: fou
 removed afterwards with `cleanup` (9 object versions: 4 recordings, 4 indexes, 1 topic file).
 
 ```bash
-python -m mcap_b2_archive --root manual-big archive-dir /tmp/mcap-big --workers 4 --verify --manifest big.json
+b2-mcap-archive --prefix "$B2_SAMPLE_ROOT" archive-dir /tmp/mcap-big --workers 4 --verify --manifest big.json
 ```
 
 | Step | Result |
@@ -92,7 +92,7 @@ The log that `make demo` printed with the default settings (4 workers, a 40 s la
 The whole command took 2 min 21 s, including generating the recordings, the read-back verification and the cleanup.
 
 ```text
-demo prefix: create-sample/mcap-b2-robot-log-archive/20261222T015105Z-2bcb/
+demo prefix: <prefix>
 == 1. generate recordings (camera, lidar, IMU, CAN)
 == 2. archive with multipart upload, verify byte for byte, build the Parquet index
 archived robot-a/session-01: 44.66 MiB in 6 part(s), 34.5s, 4 topics indexed, read-back verified
@@ -139,5 +139,5 @@ same excess as in sections 2 and 3.
 
 ## Reproduce
 
-Use a prefix of your own with `--root` and the manifest, as in the README's walkthrough, and remove what you wrote with
+Use a prefix of your own with `--prefix` and the manifest, as in [walkthrough.md](walkthrough.md), and remove what you wrote with
 `cleanup --manifest`. Record your host, region, library versions and whether a VPN is on next to any number you keep.
