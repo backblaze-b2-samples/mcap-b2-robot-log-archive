@@ -91,6 +91,24 @@ What the options mean:
   wrote. It refuses a prefix that already holds an archive, because its cleanup removes every
   version of the keys it writes. `make demo PREFIX="$B2_SAMPLE_ROOT"` runs it from a clone.
 
+## Tests
+
+From a clone, `make setup` creates `.venv`. The offline tests need no B2 credentials:
+
+```bash
+make test-offline
+```
+
+`make test` also runs the tests against real B2. They write under `MCAP_ARCHIVE_TEST_PREFIX` and
+delete exactly the objects they wrote. With the key from [setup-b2.md](setup-b2.md), which only
+works under `$B2_SAMPLE_ROOT`, you must set it as below: without it the tests use a prefix
+outside the key's and fail with `AccessDenied` or `B2 closed the connection`. A key for the whole
+bucket needs no setting.
+
+```bash
+MCAP_ARCHIVE_TEST_PREFIX="${B2_SAMPLE_ROOT}tests/" make test
+```
+
 ## Reading the output
 
 - **Progress lines** go to stderr, at most one a second, so a long step does not look hung:
